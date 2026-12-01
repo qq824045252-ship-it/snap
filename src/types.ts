@@ -1,0 +1,73 @@
+import type { ImageAsset } from "nsh/types";
+
+/** A point in image pixels. */
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+/** A rectangle in image pixels. */
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type Tool = "arrow" | "rect" | "ellipse" | "pen" | "highlight" | "step" | "text";
+
+export type Source = "sample" | "local" | "capture";
+
+/** One annotation, kept in image pixel space so zoom, pan and rotation never rewrite it. */
+export interface Annotation {
+  id: string;
+  tool: Tool;
+  color: string;
+  width: number;
+  points: Pt[];
+  text?: string;
+  step?: number;
+}
+
+/** One recognised line, in image pixels. */
+export interface OcrLine {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type OcrStatus = "idle" | "loading" | "ready" | "error";
+
+export interface OcrState {
+  status: OcrStatus;
+  progress: number;
+  statusText: string;
+  text: string;
+  lines: OcrLine[];
+  roi?: Rect | null;
+  error?: string;
+}
+
+export interface GalleryItem {
+  id: string;
+  name: string;
+  source: Source;
+  /** A `file:`/`blob:`/`asset:` URL, or an imported image asset. */
+  src: string | ImageAsset;
+  width: number;
+  height: number;
+  /** 0, 90, 180 or 270 degrees clockwise. */
+  rotation: number;
+  annotations: Annotation[];
+  ocr: OcrState;
+}
+
+export interface ImportedImage {
+  name: string;
+  src: string | ImageAsset;
+  width: number;
+  height: number;
+  source?: Source;
+}

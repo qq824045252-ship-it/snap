@@ -1,0 +1,22 @@
+{
+  "name": "nshsnap",
+  "id": "dev.nshsnap.desktop",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "nshsnap-native": {
+      "path": "ext/nshsnap-native"
+    }
+  },
+  "capabilities": {
+    "application": true,
+    "windows": true,
+    "homeDir": true,
+    "clipboard": true,
+    "picker": true,
+    "fs": {
+      "read": ["${homeDir}"],
+      "write": ["${homeDir}"]
+    }
+  }
+}

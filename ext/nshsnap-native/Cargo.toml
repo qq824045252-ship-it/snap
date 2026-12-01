@@ -1,0 +1,16 @@
+[package]
+name = "nshsnap-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.7.2"
+nsh-base = "0.7.2"
+ocrs = "0.14"
+rten = { version = "0.28", features = ["rten_format"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64 = "0.22"
+xcap = "0.9"
