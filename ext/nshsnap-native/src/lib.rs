@@ -7,6 +7,7 @@ use image::{DynamicImage, ImageFormat};
 use nsh_core::prelude::*;
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use std::io::Cursor;
+use std::sync::OnceLock;
 
 /// The nshm's exports, imported from `nshsnap-native` in TSX.
 #[native_module("nshsnap-native")]
@@ -18,16 +19,24 @@ fn native(registry: &mut Registry) {
 /// no download and no network at run time.
 static DETECTION_MODEL: &[u8] = include_bytes!("../models/text-detection.rten");
 static RECOGNITION_MODEL: &[u8] = include_bytes!("../models/text-recognition.rten");
+static OCR_ENGINE: OnceLock<Result<OcrEngine, String>> = OnceLock::new();
 
-fn build_engine() -> Result<OcrEngine, String> {
-    let detection = rten::Model::load_static_slice(DETECTION_MODEL).map_err(|e| e.to_string())?;
-    let recognition = rten::Model::load_static_slice(RECOGNITION_MODEL).map_err(|e| e.to_string())?;
-    OcrEngine::new(OcrEngineParams {
-        detection_model: Some(detection),
-        recognition_model: Some(recognition),
-        ..Default::default()
-    })
-    .map_err(|e| e.to_string())
+fn ocr_engine() -> Result<&'static OcrEngine, String> {
+    OCR_ENGINE
+        .get_or_init(|| {
+            let detection =
+                rten::Model::load_static_slice(DETECTION_MODEL).map_err(|e| e.to_string())?;
+            let recognition =
+                rten::Model::load_static_slice(RECOGNITION_MODEL).map_err(|e| e.to_string())?;
+            OcrEngine::new(OcrEngineParams {
+                detection_model: Some(detection),
+                recognition_model: Some(recognition),
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Escapes a string for JSON (UTF-8 in, ASCII-safe out is not required).
@@ -90,7 +99,7 @@ fn recognize_inner(png_base64: &str) -> Result<String, String> {
         return Err("empty region".to_owned());
     }
 
-    let engine = build_engine()?;
+    let engine = ocr_engine()?;
     let source = ImageSource::from_bytes(rgb.as_raw(), (width, height)).map_err(|e| e.to_string())?;
     let input = engine.prepare_input(source).map_err(|e| e.to_string())?;
     let words = engine.detect_words(&input).map_err(|e| e.to_string())?;

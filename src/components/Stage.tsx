@@ -9,6 +9,7 @@ import {
   commitAnnotations,
   draft,
   fitToStage,
+  lastMessage,
   nextId,
   notify,
   ocrMode,
@@ -36,7 +37,8 @@ export function Stage() {
     const item = activeItem();
     const size = stageSize();
     if (!item || size.width === 0 || size.height === 0) return;
-    const key = `${item.id}:${item.rotation}:${Math.round(size.width)}x${Math.round(size.height)}:${view()}`;
+    // Deliberately exclude `view()` so switching between 看图 and 标注 preserves zoom & pan.
+    const key = `${item.id}:${item.rotation}:${Math.round(size.width)}x${Math.round(size.height)}`;
     if (key === fitKey) return;
     fitKey = key;
     fitToStage();
@@ -51,6 +53,16 @@ export function Stage() {
   const onTouchStart = (event: { locationX: number; locationY: number }) => {
     const item = activeItem();
     if (!item) return;
+
+    // Region OCR takes priority in BOTH 看图 and 标注 modes.
+    if (ocrMode()) {
+      const point = imageAt(event.locationX, event.locationY);
+      if (!point) return;
+      region.set({ x: point.x, y: point.y, width: 0, height: 0 });
+      drag = { kind: "region", startImage: point };
+      return;
+    }
+
     if (view() === "viewer") {
       drag = {
         kind: "pan",
@@ -61,13 +73,9 @@ export function Stage() {
       };
       return;
     }
+
     const point = imageAt(event.locationX, event.locationY);
     if (!point) return;
-    if (ocrMode()) {
-      region.set({ x: point.x, y: point.y, width: 0, height: 0 });
-      drag = { kind: "region", startImage: point };
-      return;
-    }
     const currentTool = tool();
     const singlePoint = currentTool === "step" || currentTool === "text";
     draft.set({
@@ -108,12 +116,12 @@ export function Stage() {
     const current = draft();
     if (!current) return;
     const singlePoint = current.tool === "step" || current.tool === "text";
-    const points =
-      current.tool === "pen"
-        ? [...current.points, point]
-        : singlePoint
-          ? [current.points[0]]
-          : [current.points[0], point];
+    const freehand = current.tool === "pen" || current.tool === "highlight";
+    const points = freehand
+      ? [...current.points, point]
+      : singlePoint
+        ? [current.points[0]]
+        : [current.points[0], point];
     draft.set({ ...current, points });
   };
 
@@ -140,6 +148,7 @@ export function Stage() {
         notify("选区太小，重新拖一个框", "info");
         return;
       }
+      ocrMode.set(false);
       void runOcr(item, rect);
     }
   };
@@ -189,27 +198,59 @@ export function Stage() {
           });
         }}
       />
+
+      {/* Bottom-left quiet interaction hint */}
       <View
         style={{
           position: "absolute",
           left: 14,
-          bottom: 12,
-          paddingLeft: 9,
-          paddingRight: 9,
+          bottom: 14,
+          paddingLeft: 10,
+          paddingRight: 10,
           paddingTop: 4,
           paddingBottom: 4,
-          borderRadius: 7,
-          backgroundColor: "rgba(19,19,20,0.72)",
+          borderRadius: 999,
+          backgroundColor: "rgba(30,31,32,0.82)",
+          pointerEvents: "none",
         }}
       >
-        <Text style={{ fontSize: 10.5, color: "#8E9196" }}>
+        <Text style={{ fontSize: 11, color: "#9AA0A6" }}>
           {ocrMode()
-            ? "拖出选区即运行本地 OCR"
+            ? "拖出选区即运行本地 OCR（自动复制）"
             : view() === "viewer"
               ? "拖动画布平移 · 滚轮缩放"
               : "在图上拖动即可标注"}
         </Text>
       </View>
+
+      {/* Bottom-right quiet OCR / action status */}
+      <If when={Boolean(lastMessage()) || Boolean(activeItem()?.ocr.statusText)}>
+        <View
+          style={{
+            position: "absolute",
+            right: 14,
+            bottom: 14,
+            paddingLeft: 10,
+            paddingRight: 10,
+            paddingTop: 4,
+            paddingBottom: 4,
+            borderRadius: 999,
+            backgroundColor: "rgba(30,31,32,0.82)",
+            pointerEvents: "none",
+          }}
+        >
+          <Text style={{ fontSize: 11, color: "#9AA0A6" }}>
+            {(() => {
+              const item = activeItem();
+              if (item && item.ocr.status === "loading") return item.ocr.statusText;
+              if (item && item.ocr.status === "error") return `OCR 错误：${item.ocr.error ?? ""}`;
+              const message = lastMessage();
+              if (message) return message;
+              return item?.ocr.statusText ?? "";
+            })()}
+          </Text>
+        </View>
+      </If>
     </View>
   );
 }

@@ -59,6 +59,7 @@ function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
   const lw = Math.max(0.75, a.width / zoom);
   ctx.lineWidth = lw;
   ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   strokeColour(ctx, a);
 
   const first = pts[0];
@@ -163,7 +164,7 @@ function drawEmptyState(ctx: Ctx2D, size: Size) {
   ctx.fillText("打开一张图片，或从左侧图库选择", size.width / 2, size.height / 2 - 12);
   ctx.fillStyle = "#5F6368";
   ctx.font = '400 13px "DM Sans", sans-serif';
-  ctx.fillText("Cmd/Ctrl + O 也可以打开文件", size.width / 2, size.height / 2 + 14);
+  ctx.fillText("也可以点击右上角「粘贴」或「截图」", size.width / 2, size.height / 2 + 14);
 }
 
 /** Paints the whole stage: the image, its annotations, the draft and the marquee. */

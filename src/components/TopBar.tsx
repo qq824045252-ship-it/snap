@@ -1,7 +1,51 @@
 import { Text, View } from "nsh";
-import { actualSize, fitToStage, rotateActive, view } from "../state";
-import { captureScreen, importImages, pasteImage } from "../io";
+import { captureScreen, pasteImage } from "../io";
+import { activeItem, ocrMode, view } from "../state";
 import { Chip } from "./Chip";
+
+function ModeTab(props: { id: "viewer" | "annotate"; label: string }) {
+  return (
+    <View
+      role="button"
+      onPress={() => {
+        view.set(props.id);
+        if (props.id === "annotate") ocrMode.set(false);
+      }}
+      style={{
+        height: 52,
+        paddingLeft: 12,
+        paddingRight: 12,
+        alignItems: "center",
+        justifyContent: "center",
+        position: "relative",
+        cursor: "pointer",
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 13.5,
+          fontWeight: 600,
+          color: view() === props.id ? "#A8C7FA" : "#C4C7C5",
+        }}
+      >
+        {props.label}
+      </Text>
+      <If when={view() === props.id}>
+        <View
+          style={{
+            position: "absolute",
+            left: 8,
+            right: 8,
+            bottom: 0,
+            height: 2,
+            borderRadius: 2,
+            backgroundColor: "#A8C7FA",
+          }}
+        />
+      </If>
+    </View>
+  );
+}
 
 export function TopBar() {
   return (
@@ -10,27 +54,51 @@ export function TopBar() {
         height: 52,
         flexDirection: "row",
         alignItems: "center",
-        gap: 8,
-        paddingLeft: 16,
-        paddingRight: 16,
+        paddingLeft: 20,
+        paddingRight: 20,
         borderBottomWidth: 1,
         borderBottomColor: "rgba(255,255,255,0.08)",
         backgroundColor: "#131314",
       }}
     >
-      <Text style={{ fontSize: 15, fontWeight: 700, color: "#E3E3E3" }}>nshsnap</Text>
-      <Text style={{ fontSize: 11.5, color: "#7C8085" }}>本地看图 · 纯本地 OCR · 标注导出</Text>
-      <View style={{ flex: 1 }} />
-      <Chip label="看图" active={view() === "viewer"} onPress={() => view.set("viewer")} />
-      <Chip label="标注" active={view() === "annotate"} onPress={() => view.set("annotate")} />
-      <View style={{ width: 8 }} />
-      <Chip label="打开图片" tone="solid" onPress={() => void importImages()} />
-      <Chip label="粘贴" tone="solid" onPress={() => void pasteImage()} />
-      <Chip label="截图" tone="solid" onPress={() => void captureScreen()} />
-      <View style={{ width: 8 }} />
-      <Chip label="适应" tone="solid" onPress={fitToStage} />
-      <Chip label="1:1" tone="solid" onPress={actualSize} />
-      <Chip label="旋转" tone="solid" onPress={rotateActive} />
+      {/* Zone 1: Brand + quiet active file indicator */}
+      <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View
+          role="button"
+          onPress={() => {
+            view.set("viewer");
+            ocrMode.set(false);
+          }}
+          style={{ cursor: "pointer" }}
+        >
+          <Text style={{ fontSize: 16, fontWeight: 700, color: "#E3E3E3" }}>nshsnap</Text>
+        </View>
+        <Text
+          style={{
+            fontSize: 11.5,
+            color: "#7C8085",
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {(() => {
+            const item = activeItem();
+            return item ? `${item.name} · ${item.width}×${item.height}` : "本地看图 · 标注 · OCR";
+          })()}
+        </Text>
+      </View>
+
+      {/* Zone 2: Clean centered mode navigation */}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+        <ModeTab id="viewer" label="看图" />
+        <ModeTab id="annotate" label="标注" />
+      </View>
+
+      {/* Zone 3: Primary capture action + quick clipboard paste */}
+      <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+        <Chip label="粘贴" tone="ghost" onPress={() => void pasteImage()} />
+        <Chip label="截图" tone="primary" onPress={() => void captureScreen()} />
+      </View>
     </View>
   );
 }

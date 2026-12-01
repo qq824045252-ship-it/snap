@@ -4,9 +4,13 @@ import type { Annotation, GalleryItem, ImportedImage, OcrLine, OcrState, Pt, Rec
 import pavilionDusk from "../assets/pavilion_dusk.jpg";
 import studioDesk from "../assets/studio_desk.jpg";
 
+export type GalleryFilter = "all" | "local" | "capture";
+
 export const items = signal<GalleryItem[]>([]);
 export const activeId = signal<string | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
+export const galleryCollapsed = signal(false);
+export const galleryFilter = signal<GalleryFilter>("all");
 export const tool = signal<Tool>("arrow");
 export const color = signal("#F28B82");
 export const strokeWidth = signal(4);
@@ -20,14 +24,20 @@ export const ocrMode = signal(false);
 export const stageSize = signal({ width: 0, height: 0 });
 export const canUndo = signal(false);
 export const canRedo = signal(false);
-export const ocrLanguage = signal("中英");
 
 export const toast = signal<{ text: string; tone: "info" | "success" | "error" } | null>(null);
-/** The last thing the app did, kept in the status row so it stays readable. */
+/** The last thing the app did, kept in the status pill so it stays readable. */
 export const lastMessage = signal("");
 
 export const activeItem = computed(() => items().find((item) => item.id === activeId()) ?? null);
 export const activeIndex = computed(() => items().findIndex((item) => item.id === activeId()));
+export const filteredItems = computed(() => {
+  const filter = galleryFilter();
+  const list = items();
+  if (filter === "all") return list;
+  if (filter === "local") return list.filter((item) => item.source === "local" || item.source === "sample");
+  return list.filter((item) => item.source === "capture");
+});
 
 let toastTimer: number | undefined;
 
@@ -47,6 +57,29 @@ let sequence = 0;
 export function nextId(prefix: string): string {
   sequence += 1;
   return `${prefix}-${sequence}`;
+}
+
+interface HistoryStack {
+  past: Annotation[][];
+  future: Annotation[][];
+}
+
+const historyMap = new Map<string, HistoryStack>();
+
+function getHistory(id: string): HistoryStack {
+  let stack = historyMap.get(id);
+  if (!stack) {
+    stack = { past: [], future: [] };
+    historyMap.set(id, stack);
+  }
+  return stack;
+}
+
+function syncHistory() {
+  const id = activeId();
+  const stack = id ? historyMap.get(id) : undefined;
+  canUndo.set((stack?.past.length ?? 0) > 0);
+  canRedo.set((stack?.future.length ?? 0) > 0);
 }
 
 export function addImages(images: ImportedImage[], select = true) {
@@ -69,22 +102,30 @@ export function selectItem(id: string) {
   activeId.set(id);
   region.set(null);
   draft.set(null);
-  history.past = [];
-  history.future = [];
+  ocrMode.set(false);
   syncHistory();
   fitToStage();
 }
 
 export function deleteItem(id: string) {
+  historyMap.delete(id);
   const rest = items().filter((item) => item.id !== id);
   items.set(rest);
-  if (activeId() === id) activeId.set(rest[0]?.id ?? null);
-  fitToStage();
+  if (activeId() === id) {
+    activeId.set(rest[0]?.id ?? null);
+    region.set(null);
+    draft.set(null);
+    ocrMode.set(false);
+    syncHistory();
+    fitToStage();
+  }
 }
 
 export function step(direction: 1 | -1) {
-  const list = items();
-  const index = activeIndex();
+  const list = filteredItems();
+  const currentId = activeId();
+  const index = list.findIndex((item) => item.id === currentId);
+  if (index === -1) return;
   const next = list[index + direction];
   if (next) selectItem(next.id);
 }
@@ -100,7 +141,11 @@ export function setOcr(id: string, ocr: OcrState) {
 export function rotateActive() {
   const id = activeId();
   if (!id) return;
-  patchItem(id, (item) => ({ ...item, rotation: (item.rotation + 90) % 360 }));
+  patchItem(id, (item) => ({
+    ...item,
+    rotation: (item.rotation + 90) % 360,
+    ocr: emptyOcr(),
+  }));
   fitToStage();
 }
 
@@ -108,8 +153,8 @@ export function fitToStage() {
   const item = activeItem();
   const size = stageSize();
   if (!item || size.width === 0 || size.height === 0) return;
-  const padX = view() === "annotate" ? 150 : 130;
-  const padY = view() === "annotate" ? 230 : 180;
+  const padX = 88;
+  const padY = 148;
   const availW = Math.max(120, size.width - padX);
   const availH = Math.max(120, size.height - padY);
   const swapped = item.rotation % 180 !== 0;
@@ -125,20 +170,22 @@ export function actualSize() {
   pan.set({ x: 0, y: 0 });
 }
 
-const history: { past: Annotation[][]; future: Annotation[][] } = { past: [], future: [] };
+export function zoomIn() {
+  zoom.set(Math.min(16, Math.round(zoom() * 1.2 * 1000) / 1000));
+}
 
-function syncHistory() {
-  canUndo.set(history.past.length > 0);
-  canRedo.set(history.future.length > 0);
+export function zoomOut() {
+  zoom.set(Math.max(0.05, Math.round((zoom() / 1.2) * 1000) / 1000));
 }
 
 export function commitAnnotations(next: Annotation[]) {
   const id = activeId();
   const current = activeItem();
   if (!id || !current) return;
-  history.past.push(current.annotations);
-  if (history.past.length > 50) history.past.shift();
-  history.future = [];
+  const stack = getHistory(id);
+  stack.past.push(current.annotations);
+  if (stack.past.length > 50) stack.past.shift();
+  stack.future = [];
   syncHistory();
   patchItem(id, (item) => ({ ...item, annotations: next }));
 }
@@ -147,9 +194,11 @@ export function undo() {
   const id = activeId();
   const current = activeItem();
   if (!id || !current) return;
-  const previous = history.past.pop();
+  const stack = historyMap.get(id);
+  if (!stack) return;
+  const previous = stack.past.pop();
   if (!previous) return;
-  history.future.unshift(current.annotations);
+  stack.future.unshift(current.annotations);
   syncHistory();
   patchItem(id, (item) => ({ ...item, annotations: previous }));
 }
@@ -158,9 +207,11 @@ export function redo() {
   const id = activeId();
   const current = activeItem();
   if (!id || !current) return;
-  const next = history.future.shift();
+  const stack = historyMap.get(id);
+  if (!stack) return;
+  const next = stack.future.shift();
   if (!next) return;
-  history.past.push(current.annotations);
+  stack.past.push(current.annotations);
   syncHistory();
   patchItem(id, (item) => ({ ...item, annotations: next }));
 }
@@ -178,7 +229,7 @@ export function setOcrLines(lines: OcrLine[], text: string) {
   setOcr(id, {
     status: "ready",
     progress: 1,
-    statusText: lines.length > 0 ? `识别 ${lines.length} 行` : "未检测到文字",
+    statusText: lines.length > 0 ? `已识别 ${lines.length} 行并复制` : "未检测到文字",
     text,
     lines,
     roi: current?.ocr.roi ?? null,

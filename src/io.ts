@@ -5,7 +5,7 @@ import type { CanvasProps } from "nsh";
 import { Ocr, Screen } from "nshsnap-native";
 import { paintScene } from "./draw";
 import type { GalleryItem, OcrLine, Rect } from "./types";
-import { activeItem, addImages, notify, selectItem, setOcr, view } from "./state";
+import { activeItem, addImages, notify, ocrMode, selectItem, setOcr, view } from "./state";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 
@@ -33,45 +33,58 @@ async function canvasToBytes(
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-/** The image (or one region of it) as PNG bytes, at its own resolution. */
-async function renderRegion(item: GalleryItem, roi: Rect | null): Promise<Uint8Array> {
+/** Clamp a region rect to valid image pixel bounds. */
+function clampRect(rect: Rect, width: number, height: number): Rect {
+  const x = Math.max(0, Math.min(width - 1, Math.floor(rect.x)));
+  const y = Math.max(0, Math.min(height - 1, Math.floor(rect.y)));
+  const right = Math.max(x + 1, Math.min(width, Math.ceil(rect.x + rect.width)));
+  const bottom = Math.max(y + 1, Math.min(height, Math.ceil(rect.y + rect.height)));
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/** The clean image (or one clamped region of it) without annotations, as PNG bytes for OCR. */
+async function renderRegion(item: GalleryItem, roi: Rect | null): Promise<{ bytes: Uint8Array; effectiveRoi: Rect | null }> {
   if (!roi) {
-    return canvasToBytes(item.width, item.height, (ctx, size) =>
+    const bytes = await canvasToBytes(item.width, item.height, (ctx, size) =>
       paintScene(ctx, size, {
         item: { ...item, rotation: 0 },
         zoom: 1,
         pan: { x: 0, y: 0 },
-        annotations: item.annotations,
+        annotations: [],
         draft: null,
         region: null,
         ocrLines: [],
       }),
     );
+    return { bytes, effectiveRoi: null };
   }
-  const width = Math.max(1, Math.round(roi.width));
-  const height = Math.max(1, Math.round(roi.height));
-  return canvasToBytes(width, height, (ctx) => {
+  const clamped = clampRect(roi, item.width, item.height);
+  const bytes = await canvasToBytes(clamped.width, clamped.height, (ctx) => {
     ctx.fillStyle = "#131314";
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, clamped.width, clamped.height);
     ctx.drawImage(
       item.src,
-      Math.round(roi.x),
-      Math.round(roi.y),
-      width,
-      height,
+      clamped.x,
+      clamped.y,
+      clamped.width,
+      clamped.height,
       0,
       0,
-      width,
-      height,
+      clamped.width,
+      clamped.height,
     );
   });
+  return { bytes, effectiveRoi: clamped };
 }
 
-/** The composited image with its annotations, as a PNG data URL. */
+/** The composited image with its annotations and rotation applied, as PNG bytes. */
 async function renderComposed(item: GalleryItem): Promise<Uint8Array> {
-  return canvasToBytes(item.width, item.height, (ctx, size) =>
+  const swapped = item.rotation % 180 !== 0;
+  const outWidth = swapped ? item.height : item.width;
+  const outHeight = swapped ? item.width : item.height;
+  return canvasToBytes(outWidth, outHeight, (ctx, size) =>
     paintScene(ctx, size, {
-      item: { ...item, rotation: 0 },
+      item,
       zoom: 1,
       pan: { x: 0, y: 0 },
       annotations: item.annotations,
@@ -104,13 +117,14 @@ export async function importImages() {
     }
     addImages(accepted);
     view.set("viewer");
+    ocrMode.set(false);
     notify(`已打开 ${accepted.length} 张图片`, "success");
   } catch (error) {
     notify(error instanceof Error ? error.message : "打开图片失败", "error");
   }
 }
 
-/** Captures the screen once, adds it to the gallery and asks for the region. */
+/** Captures the screen once, adds it to the gallery and immediately enables region OCR. */
 export async function captureScreen() {
   notify("正在截取屏幕…", "info");
   try {
@@ -132,60 +146,74 @@ export async function captureScreen() {
       },
     ]);
     view.set("viewer");
-    notify("已截屏，拖出选区即可框选 OCR", "success");
+    ocrMode.set(true);
+    notify("已截屏，直接拖出选区即可框选 OCR", "success");
   } catch (error) {
     notify(error instanceof Error ? error.message : "截屏失败", "error");
   }
 }
 
-/** Runs the bundled offline OCR over the whole image or over `roi`. */
+/** Runs the bundled offline OCR over the whole image or `roi`, and copies recognized text straight to clipboard. */
 export async function runOcr(item: GalleryItem, roi: Rect | null) {
   const id = item.id;
   setOcr(id, { status: "loading", progress: 0.1, statusText: "准备本地 OCR…", text: "", lines: [], roi });
   try {
-    const bytes = await renderRegion(item, roi);
-    setOcr(id, { status: "loading", progress: 0.5, statusText: "本地识别中…", text: "", lines: [], roi });
+    const { bytes, effectiveRoi } = await renderRegion(item, roi);
+    setOcr(id, { status: "loading", progress: 0.5, statusText: "本地识别中…", text: "", lines: [], roi: effectiveRoi });
     const raw = await Ocr.recognize(bytesToBase64(bytes));
     const result = JSON.parse(raw) as
       | { ok: true; lines: OcrLine[] }
       | { ok: false; error: string };
     if (!result.ok) {
-      setOcr(id, { status: "error", progress: 0, statusText: "", text: "", lines: [], roi, error: result.error });
+      setOcr(id, { status: "error", progress: 0, statusText: "", text: "", lines: [], roi: effectiveRoi, error: result.error });
       notify(`OCR 失败：${result.error}`, "error");
       return;
     }
-    const offsetX = roi ? roi.x : 0;
-    const offsetY = roi ? roi.y : 0;
+    const offsetX = effectiveRoi ? effectiveRoi.x : 0;
+    const offsetY = effectiveRoi ? effectiveRoi.y : 0;
     const lines = result.lines.map((line) => ({
       ...line,
       x: line.x + offsetX,
       y: line.y + offsetY,
     }));
-    const text = lines.map((line) => line.text).join("\n");
-    setOcr(id, {
-      status: "ready",
-      progress: 1,
-      statusText: lines.length > 0 ? `识别 ${lines.length} 行` : "未检测到文字",
-      text,
-      lines,
-      roi,
-    });
-    notify(lines.length > 0 ? `识别完成：${lines.length} 行` : "选区内未检测到文字", lines.length > 0 ? "success" : "info");
+    const text = lines.map((line) => line.text).join("\n").trim();
+
+    if (text.length > 0) {
+      let copied = false;
+      try {
+        await Clipboard.writeText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+      setOcr(id, {
+        status: "ready",
+        progress: 1,
+        statusText: copied ? `识别 ${lines.length} 行 · 已复制` : `识别 ${lines.length} 行`,
+        text,
+        lines,
+        roi: effectiveRoi,
+      });
+      notify(
+        copied ? `已识别 ${lines.length} 行，文字已复制到剪贴板` : `识别完成（${lines.length} 行），写入剪贴板失败`,
+        copied ? "success" : "error",
+      );
+    } else {
+      setOcr(id, {
+        status: "ready",
+        progress: 1,
+        statusText: "未检测到文字",
+        text: "",
+        lines: [],
+        roi: effectiveRoi,
+      });
+      notify("选区内未检测到文字", "info");
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "本地 OCR 失败";
     setOcr(id, { status: "error", progress: 0, statusText: "", text: "", lines: [], roi, error: message });
     notify(message, "error");
   }
-}
-
-export async function copyOcrText() {
-  const item = activeItem();
-  if (!item || !item.ocr.text) {
-    notify("还没有识别结果", "info");
-    return;
-  }
-  await Clipboard.writeText(item.ocr.text);
-  notify("已复制识别文字", "success");
 }
 
 function exportDirectory(): string {
@@ -228,24 +256,6 @@ export async function copyImage() {
   }
 }
 
-export async function saveOcrText() {
-  const item = activeItem();
-  if (!item || !item.ocr.text) {
-    notify("还没有识别结果", "info");
-    return;
-  }
-  try {
-    const directory = exportDirectory();
-    await fs.mkdir(directory, { recursive: true });
-    const base = item.name.replace(/\.[^.]+$/, "");
-    const path = `${directory}/${base}_ocr_${stamp()}.txt`;
-    await fs.writeFile(path, item.ocr.text);
-    notify(`已保存 ${path}`, "success");
-  } catch (error) {
-    notify(error instanceof Error ? error.message : "保存失败", "error");
-  }
-}
-
 /** Opens the clipboard image, if it holds one. */
 export async function pasteImage() {
   try {
@@ -256,6 +266,7 @@ export async function pasteImage() {
     }
     addImages([{ name: `paste_${stamp()}.png`, src: image.url, width: image.size.width, height: image.size.height }]);
     view.set("viewer");
+    ocrMode.set(false);
     notify("已粘贴剪贴板图片", "success");
   } catch (error) {
     notify(error instanceof Error ? error.message : "粘贴失败", "error");
