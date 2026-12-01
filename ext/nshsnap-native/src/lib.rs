@@ -1,42 +1,17 @@
-//! nshsnap's Rust: pure-local OCR (ocrs + rten, no server, no API key) and
-//! on-demand screen capture (xcap), exported to `App.tsx` as
-//! `nshsnap-native`'s `Ocr` and `Screen` modules.
+//! nshsnap's Rust: pure-local CJK+Latin OCR (Windows.Media.Ocr on Windows,
+//! lazy-loaded PP-OCRv6 via oar-ocr on Linux/macOS) and on-demand screen
+//! capture (xcap), exported to `App.tsx` as `nshsnap-native`'s `Ocr` and
+//! `Screen` modules.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use image::{DynamicImage, ImageFormat};
 use nsh_core::prelude::*;
-use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use std::io::Cursor;
-use std::sync::OnceLock;
 
 /// The nshm's exports, imported from `nshsnap-native` in TSX.
 #[native_module("nshsnap-native")]
 fn native(registry: &mut Registry) {
     registry.module::<Ocr>().module::<Screen>();
-}
-
-/// The bundled ocrs models, compiled into the binary so OCR needs no files,
-/// no download and no network at run time.
-static DETECTION_MODEL: &[u8] = include_bytes!("../models/text-detection.rten");
-static RECOGNITION_MODEL: &[u8] = include_bytes!("../models/text-recognition.rten");
-static OCR_ENGINE: OnceLock<Result<OcrEngine, String>> = OnceLock::new();
-
-fn ocr_engine() -> Result<&'static OcrEngine, String> {
-    OCR_ENGINE
-        .get_or_init(|| {
-            let detection =
-                rten::Model::load_static_slice(DETECTION_MODEL).map_err(|e| e.to_string())?;
-            let recognition =
-                rten::Model::load_static_slice(RECOGNITION_MODEL).map_err(|e| e.to_string())?;
-            OcrEngine::new(OcrEngineParams {
-                detection_model: Some(detection),
-                recognition_model: Some(recognition),
-                ..Default::default()
-            })
-            .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
 }
 
 /// Escapes a string for JSON (UTF-8 in, ASCII-safe out is not required).
@@ -92,48 +67,192 @@ fn recognize_inner(png_base64: &str) -> Result<String, String> {
         .map(|(_, rest)| rest)
         .unwrap_or(png_base64);
     let bytes = BASE64.decode(payload.trim()).map_err(|e| e.to_string())?;
-    let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        recognize_windows(&bytes)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        recognize_oar(&bytes)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_ascii_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | '%' | ':')
+}
+
+/// CJK ideographs (incl. Extension A and compatibility forms), not CJK punctuation.
+#[cfg(target_os = "windows")]
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+/// Joins WinRT OCR words cleanly: keeps spaces between Latin words and at the
+/// Han/Latin boundary, while removing the spurious spaces Windows.Media.Ocr
+/// inserts between adjacent CJK characters.
+#[cfg(target_os = "windows")]
+fn join_ocr_words(words: &[String]) -> String {
+    let mut out = String::new();
+    for word in words {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let (Some(prev), Some(next)) = (out.chars().last(), trimmed.chars().next()) {
+            let prev_latin = is_ascii_word_char(prev);
+            let next_latin = is_ascii_word_char(next);
+            if (prev_latin && next_latin)
+                || (prev_latin && is_han(next))
+                || (is_han(prev) && next_latin)
+            {
+                out.push(' ');
+            }
+        }
+        out.push_str(trimmed);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn recognize_windows(png_bytes: &[u8]) -> Result<String, String> {
+    use windows::Globalization::Language;
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Media::Ocr::OcrEngine as WinOcrEngine;
+    use windows::Storage::Streams::{DataWriter, IRandomAccessStream, InMemoryRandomAccessStream};
+    use windows::core::{HSTRING, Interface};
+
+    let stream = InMemoryRandomAccessStream::new().map_err(|e| e.to_string())?;
+    let output = stream.GetOutputStreamAt(0).map_err(|e| e.to_string())?;
+    let writer = DataWriter::CreateDataWriter(&output).map_err(|e| e.to_string())?;
+    writer.WriteBytes(png_bytes).map_err(|e| e.to_string())?;
+    writer
+        .StoreAsync()
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|e| e.to_string())?;
+    writer
+        .FlushAsync()
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|e| e.to_string())?;
+    let _ = writer.DetachStream();
+    stream.Seek(0).map_err(|e| e.to_string())?;
+
+    let ras: IRandomAccessStream = stream.cast().map_err(|e| e.to_string())?;
+    let decoder = BitmapDecoder::CreateAsync(&ras)
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|e| e.to_string())?;
+    let bitmap = decoder
+        .GetSoftwareBitmapAsync()
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|e| e.to_string())?;
+
+    // Prefer Simplified Chinese (recognizes both Chinese and English), else user profile languages.
+    let engine = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))
+        .ok()
+        .filter(|lang| WinOcrEngine::IsLanguageSupported(lang).unwrap_or(false))
+        .and_then(|lang| WinOcrEngine::TryCreateFromLanguage(&lang).ok())
+        .or_else(|| WinOcrEngine::TryCreateFromUserProfileLanguages().ok())
+        .ok_or_else(|| "Windows OCR engine unavailable".to_owned())?;
+
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|e| e.to_string())?;
+
+    let mut out: Vec<String> = Vec::new();
+    let lines = result.Lines().map_err(|e| e.to_string())?;
+    for line in lines {
+        let words = line.Words().map_err(|e| e.to_string())?;
+        let mut word_texts: Vec<String> = Vec::new();
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for word in words {
+            if let Ok(text) = word.Text() {
+                word_texts.push(text.to_string());
+            }
+            if let Ok(rect) = word.BoundingRect() {
+                min_x = min_x.min(rect.X);
+                min_y = min_y.min(rect.Y);
+                max_x = max_x.max(rect.X + rect.Width);
+                max_y = max_y.max(rect.Y + rect.Height);
+            }
+        }
+        let text = join_ocr_words(&word_texts);
+        if text.is_empty() || !min_x.is_finite() {
+            continue;
+        }
+        out.push(format!(
+            "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"width\":{:.1},\"height\":{:.1}}}",
+            json_escape(&text),
+            min_x,
+            min_y,
+            (max_x - min_x).max(4.0),
+            (max_y - min_y).max(6.0)
+        ));
+    }
+    Ok(out.join(","))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn oar_engine() -> Result<&'static oar_ocr::oarocr::OAROCR, String> {
+    use oar_ocr::prelude::{OAROCR, OAROCRBuilder, PpOcrV6Size};
+    use std::sync::OnceLock;
+
+    static ENGINE: OnceLock<Result<OAROCR, String>> = OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            OAROCRBuilder::pp_ocrv6(PpOcrV6Size::Small)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn recognize_oar(bytes: &[u8]) -> Result<String, String> {
+    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let rgb = image.to_rgb8();
     let (width, height) = rgb.dimensions();
     if width == 0 || height == 0 {
         return Err("empty region".to_owned());
     }
 
-    let engine = ocr_engine()?;
-    let source = ImageSource::from_bytes(rgb.as_raw(), (width, height)).map_err(|e| e.to_string())?;
-    let input = engine.prepare_input(source).map_err(|e| e.to_string())?;
-    let words = engine.detect_words(&input).map_err(|e| e.to_string())?;
-    let lines = engine.find_text_lines(&input, &words);
-    let texts = engine
-        .recognize_text(&input, &lines)
-        .map_err(|e| e.to_string())?;
+    let engine = oar_engine()?;
+    let results = engine.predict(vec![rgb]).map_err(|e| e.to_string())?;
+    let Some(result) = results.first() else {
+        return Ok(String::new());
+    };
 
     let mut out: Vec<String> = Vec::new();
-    for (rects, maybe_line) in lines.iter().zip(texts.iter()) {
-        let Some(line) = maybe_line else { continue };
-        let text = line.to_string();
-        if text.trim().is_empty() || rects.is_empty() {
+    for region in &result.text_regions {
+        let Some(text) = region.text.as_deref().map(str::trim) else {
+            continue;
+        };
+        if text.is_empty() {
             continue;
         }
-        let mut min_x = f32::MAX;
-        let mut min_y = f32::MAX;
-        let mut max_x = f32::MIN;
-        let mut max_y = f32::MIN;
-        for rect in rects {
-            for corner in rect.corners() {
-                min_x = min_x.min(corner.x);
-                min_y = min_y.min(corner.y);
-                max_x = max_x.max(corner.x);
-                max_y = max_y.max(corner.y);
-            }
-        }
+        let bbox = &region.bounding_box;
+        let min_x = bbox.x_min();
+        let min_y = bbox.y_min();
+        let box_w = (bbox.x_max() - min_x).max(4.0);
+        let box_h = (bbox.y_max() - min_y).max(6.0);
         out.push(format!(
             "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"width\":{:.1},\"height\":{:.1}}}",
-            json_escape(text.trim()),
+            json_escape(text),
             min_x,
             min_y,
-            (max_x - min_x).max(4.0),
-            (max_y - min_y).max(6.0)
+            box_w,
+            box_h
         ));
     }
     Ok(out.join(","))
@@ -170,4 +289,41 @@ fn capture_inner() -> Result<(String, u32, u32), String> {
     let (width, height) = frame.dimensions();
     let image = DynamicImage::ImageRgba8(frame);
     Ok((png_data_url(&image)?, width, height))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod join_ocr_words_tests {
+    use super::*;
+
+    fn to_words(input: &[&str]) -> Vec<String> {
+        input.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn drops_spaces_between_cjk_characters() {
+        assert_eq!(join_ocr_words(&to_words(&["中", "文", "测", "试"])), "中文测试");
+    }
+
+    #[test]
+    fn keeps_spaces_between_latin_words() {
+        assert_eq!(join_ocr_words(&to_words(&["hello", "world"])), "hello world");
+    }
+
+    #[test]
+    fn keeps_space_at_han_latin_boundary() {
+        assert_eq!(
+            join_ocr_words(&to_words(&["项目", "Alpha", "2026", "验收"])),
+            "项目 Alpha 2026 验收"
+        );
+        assert_eq!(join_ocr_words(&to_words(&["中文", "OCR", "测试"])), "中文 OCR 测试");
+    }
+
+    #[test]
+    fn keeps_no_space_before_cjk_punctuation() {
+        assert_eq!(
+            join_ocr_words(&to_words(&["你好", "，", "世界", "！"])),
+            "你好，世界！"
+        );
+        assert_eq!(join_ocr_words(&to_words(&["OCR", "：", "测试"])), "OCR：测试");
+    }
 }

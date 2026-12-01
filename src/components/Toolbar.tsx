@@ -87,7 +87,7 @@ function ToolButton(props: { id: Tool; label: string }) {
   );
 }
 
-/** Floating bottom pill dock for 看图 mode (matches web ViewerDock). */
+/** Floating bottom pill dock for 看图 mode. */
 export function ViewerDock() {
   return (
     <View
@@ -135,11 +135,14 @@ export function ViewerDock() {
 
         {/* Local OCR cluster (auto-copies to clipboard on completion) */}
         <Chip
-          label={ocrMode() ? "退出框选" : "框选 OCR"}
+          label="框选 OCR"
           tone="subtle"
           active={ocrMode()}
           disabled={activeItem()?.ocr.status === "loading"}
-          onPress={() => ocrMode.set(!ocrMode())}
+          onPress={() => {
+            ocrMode.set(true);
+            notify("左键直接在图上拖框即可识别并复制", "info");
+          }}
         />
         <Chip
           label="整图 OCR"
@@ -157,14 +160,7 @@ export function ViewerDock() {
 
         <Divider />
 
-        {/* Annotate + quick export */}
-        <Chip
-          label="标注"
-          onPress={() => {
-            ocrMode.set(false);
-            view.set("annotate");
-          }}
-        />
+        {/* Quick export */}
         <Chip label="复制图像" tone="solid" onPress={() => void copyImage()} />
         <Chip label="保存 PNG" tone="primary" onPress={() => void savePng()} />
       </View>
@@ -172,7 +168,7 @@ export function ViewerDock() {
   );
 }
 
-/** Floating top two-tier pill dock for 标注 mode (matches web AnnotateDock). */
+/** Floating bottom pill dock for 标注 mode (same bottom anchor as ViewerDock). */
 export function AnnotateDock() {
   return (
     <View
@@ -180,60 +176,50 @@ export function AnnotateDock() {
         position: "absolute",
         left: 16,
         right: 16,
-        top: 14,
+        bottom: 48,
         flexDirection: "column",
         alignItems: "center",
         gap: 8,
         pointerEvents: "box-none",
       }}
     >
-      {/* Row 1: Primary tool pill */}
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 4,
-          paddingLeft: 10,
-          paddingRight: 10,
-          paddingTop: 6,
-          paddingBottom: 6,
-          borderRadius: 999,
-          borderWidth: 1,
-          borderColor: "rgba(255,255,255,0.1)",
-          backgroundColor: "rgba(30,31,32,0.95)",
-          pointerEvents: "auto",
-        }}
-      >
-        <Each of={TOOLS} key={(entry) => entry.id}>
-          {(entry) => <ToolButton id={entry().id} label={entry().label} />}
-        </Each>
-
-        <Divider />
-
-        <Chip
-          label={ocrMode() ? "退出框选" : "框选 OCR"}
-          tone="subtle"
-          active={ocrMode()}
-          disabled={activeItem()?.ocr.status === "loading"}
-          onPress={() => ocrMode.set(!ocrMode())}
-        />
-
-        <Divider />
-
-        <Chip label="复制图像" tone="solid" onPress={() => void copyImage()} />
-        <Chip label="保存 PNG" tone="primary" onPress={() => void savePng()} />
-        <Chip
-          label="完成"
-          onPress={() => {
-            ocrMode.set(false);
-            view.set("viewer");
+      {/* Text input pill (shown above property strip only when text tool is active) */}
+      <If when={tool() === "text"}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 14,
+            paddingRight: 10,
+            paddingTop: 5,
+            paddingBottom: 5,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: "rgba(255,255,255,0.12)",
+            backgroundColor: "rgba(30,31,32,0.95)",
+            pointerEvents: "auto",
           }}
-        />
-      </View>
+        >
+          <Text style={{ fontSize: 11.5, color: "#9AA0A6" }}>文字内容</Text>
+          <Input
+            value={textDraft()}
+            onChange={(event) => textDraft.set(event.value)}
+            style={{
+              width: 220,
+              height: 26,
+              fontSize: 12,
+              color: "#E3E3E3",
+              backgroundColor: "#131314",
+              borderRadius: 8,
+              paddingLeft: 8,
+              paddingRight: 8,
+            }}
+          />
+        </View>
+      </If>
 
-      {/* Row 2: Compact contextual property pill */}
+      {/* Secondary property pill */}
       <View
         style={{
           flexDirection: "row",
@@ -284,32 +270,51 @@ export function AnnotateDock() {
         />
       </View>
 
-      {/* Row 3 (only when text tool active): floating text input pill without resizing stage */}
-      <If when={tool() === "text"}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingLeft: 14,
-            paddingRight: 10,
-            paddingTop: 5,
-            paddingBottom: 5,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: "rgba(255,255,255,0.1)",
-            backgroundColor: "rgba(30,31,32,0.95)",
-            pointerEvents: "auto",
+      {/* Primary tool pill anchored at bottom (aligned with ViewerDock) */}
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 4,
+          paddingLeft: 10,
+          paddingRight: 10,
+          paddingTop: 6,
+          paddingBottom: 6,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: "rgba(255,255,255,0.1)",
+          backgroundColor: "rgba(30,31,32,0.95)",
+          pointerEvents: "auto",
+        }}
+      >
+        <Each of={TOOLS} key={(entry) => entry.id}>
+          {(entry) => <ToolButton id={entry().id} label={entry().label} />}
+        </Each>
+
+        <Divider />
+
+        <Chip
+          label={ocrMode() ? "退出框选" : "框选 OCR"}
+          tone="subtle"
+          active={ocrMode()}
+          disabled={activeItem()?.ocr.status === "loading"}
+          onPress={() => ocrMode.set(!ocrMode())}
+        />
+
+        <Divider />
+
+        <Chip label="复制图像" tone="solid" onPress={() => void copyImage()} />
+        <Chip label="保存 PNG" tone="primary" onPress={() => void savePng()} />
+        <Chip
+          label="完成"
+          onPress={() => {
+            ocrMode.set(false);
+            view.set("viewer");
           }}
-        >
-          <Text style={{ fontSize: 11.5, color: "#9AA0A6" }}>文字内容</Text>
-          <Input
-            value={textDraft()}
-            onChange={(event) => textDraft.set(event.value)}
-            style={{ width: 220, height: 26, fontSize: 12 }}
-          />
-        </View>
-      </If>
+        />
+      </View>
     </View>
   );
 }

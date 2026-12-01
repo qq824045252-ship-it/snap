@@ -12,14 +12,14 @@ test("opens on the viewer with the gallery and floating viewer dock", async () =
 
 test("the mode tabs switch the dock between 看图 and 标注", async () => {
   const app = await open("./App.tsx");
-  expect(app.texts()).toContain("拖动画布平移 · 滚轮缩放");
+  expect(app.texts()).toContain("左键框选 OCR（自动复制）· 中键拖动平移 · 滚轮缩放");
   await app.press("标注");
-  expect(app.texts()).toContain("在图上拖动即可标注");
+  expect(app.texts()).toContain("左键拖动标注 · 中键拖动平移 · 滚轮缩放");
   expect(app.texts()).toContain("箭头");
 });
 
-test("region OCR works directly inside 看图 mode", async () => {
+test("region OCR stays active inside 看图 mode", async () => {
   const app = await open("./App.tsx");
   await app.press("框选 OCR");
-  expect(app.texts()).toContain("拖出选区即运行本地 OCR（自动复制）");
+  expect(app.texts()).toContain("左键框选 OCR（自动复制）· 中键拖动平移 · 滚轮缩放");
 });

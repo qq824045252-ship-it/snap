@@ -1,5 +1,5 @@
 import { Canvas, Text, View, effect } from "nsh";
-import type { WheelEvent } from "nsh/types";
+import type { MouseEvent, WheelEvent } from "nsh/types";
 import { paintScene, toImage } from "../draw";
 import type { Pt } from "../types";
 import { runOcr } from "../io";
@@ -25,11 +25,18 @@ import {
 } from "../state";
 
 type DragState =
-  | { kind: "pan"; startX: number; startY: number; panX: number; panY: number }
   | { kind: "draw" }
   | { kind: "region"; startImage: Pt };
 
+type MiddlePanState = {
+  startX: number;
+  startY: number;
+  panX: number;
+  panY: number;
+};
+
 let drag: DragState | null = null;
+let middlePan: MiddlePanState | null = null;
 let fitKey = "";
 
 export function Stage() {
@@ -50,32 +57,55 @@ export function Stage() {
     return toImage({ x, y }, stageSize(), item, zoom(), pan());
   };
 
+  /** Middle mouse button pans the canvas in BOTH 看图 and 标注 modes. */
+  const onMouseMove = (event: MouseEvent) => {
+    if (event.pressedButton === "middle") {
+      if (!middlePan) {
+        middlePan = {
+          startX: event.position.x,
+          startY: event.position.y,
+          panX: pan().x,
+          panY: pan().y,
+        };
+        return;
+      }
+      pan.set({
+        x: middlePan.panX + (event.position.x - middlePan.startX),
+        y: middlePan.panY + (event.position.y - middlePan.startY),
+      });
+      return;
+    }
+    if (middlePan) {
+      middlePan = null;
+    }
+  };
+
+  const onMouseUp = (event: MouseEvent) => {
+    if (event.button === "middle") {
+      middlePan = null;
+    }
+  };
+
+  const onMouseLeave = () => {
+    middlePan = null;
+  };
+
+  /** Left mouse button: select region (OCR) in 看图 mode, or draw/select in 标注 mode. */
   const onTouchStart = (event: { locationX: number; locationY: number }) => {
+    if (middlePan) return;
     const item = activeItem();
     if (!item) return;
 
-    // Region OCR takes priority in BOTH 看图 and 标注 modes.
-    if (ocrMode()) {
-      const point = imageAt(event.locationX, event.locationY);
-      if (!point) return;
+    const point = imageAt(event.locationX, event.locationY);
+    if (!point) return;
+
+    // In 看图 mode (or explicit 框选 OCR mode), left-drag always selects a region for OCR.
+    if (view() === "viewer" || ocrMode()) {
       region.set({ x: point.x, y: point.y, width: 0, height: 0 });
       drag = { kind: "region", startImage: point };
       return;
     }
 
-    if (view() === "viewer") {
-      drag = {
-        kind: "pan",
-        startX: event.locationX,
-        startY: event.locationY,
-        panX: pan().x,
-        panY: pan().y,
-      };
-      return;
-    }
-
-    const point = imageAt(event.locationX, event.locationY);
-    if (!point) return;
     const currentTool = tool();
     const singlePoint = currentTool === "step" || currentTool === "text";
     draft.set({
@@ -91,16 +121,10 @@ export function Stage() {
   };
 
   const onTouchMove = (event: { locationX: number; locationY: number }) => {
-    if (!drag) return;
+    if (middlePan || !drag) return;
     const item = activeItem();
     if (!item) return;
-    if (drag.kind === "pan") {
-      pan.set({
-        x: drag.panX + (event.locationX - drag.startX),
-        y: drag.panY + (event.locationY - drag.startY),
-      });
-      return;
-    }
+
     const point = imageAt(event.locationX, event.locationY);
     if (!point) return;
     if (drag.kind === "region") {
@@ -145,7 +169,6 @@ export function Stage() {
       const rect = region();
       region.set(null);
       if (!rect || rect.width < 4 || rect.height < 4) {
-        notify("选区太小，重新拖一个框", "info");
         return;
       }
       ocrMode.set(false);
@@ -177,6 +200,9 @@ export function Stage() {
       onLayout={(event) =>
         stageSize.set({ width: event.bounds.size.width, height: event.bounds.size.height })
       }
+      onMouseMove={onMouseMove}
+      onMouseUp={onMouseUp}
+      onMouseLeave={onMouseLeave}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
@@ -215,11 +241,9 @@ export function Stage() {
         }}
       >
         <Text style={{ fontSize: 11, color: "#9AA0A6" }}>
-          {ocrMode()
-            ? "拖出选区即运行本地 OCR（自动复制）"
-            : view() === "viewer"
-              ? "拖动画布平移 · 滚轮缩放"
-              : "在图上拖动即可标注"}
+          {ocrMode() || view() === "viewer"
+            ? "左键框选 OCR（自动复制）· 中键拖动平移 · 滚轮缩放"
+            : "左键拖动标注 · 中键拖动平移 · 滚轮缩放"}
         </Text>
       </View>
 
