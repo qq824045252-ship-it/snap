@@ -10,15 +10,17 @@ cd native
 nsh run --target windows     # 或直接 nsh run（本机默认后端）
 ```
 
-首次运行会编译 Rust 扩展和 Windows 开发宿主，约 5–9 分钟；之后增量 1–6 秒。
+首次运行会编译 Rust 扩展和 Windows 开发宿主，约 5–9 分钟；之后增量 1–6 秒。构建走本机的 cargo（huacnlee/cargo，`nsh` 文档推荐的那个）。
 
-> [!NOTE]
-> 本机 PATH 上的 `cargo` 是 huacnlee/cargo 分支，它忽略 `--target-dir`，会让 `nsh-engine` 报
-> `can't find crate for nsh_core`。用 rustup 自带的 cargo 即可：
+> [!WARNING]
+> 本机现状：`nsh run --target windows` 的宿主编译会挂在 `nsh-engine`，报 6 个 `can't find crate`（`nsh_core`、`nsh_js`、`windows`、`ureq`、`oxc_sourcemap`、`nsh_package`）。
+> 日志开头是 cargo 自己的提示：
 >
-> ```bash
-> PATH="$HOME/.rustup/toolchains/1.97.1-x86_64-pc-windows-msvc/bin:$PATH" nsh run --target windows
 > ```
+> warning: ignoring the configured target directory (--target-dir, CARGO_TARGET_DIR, build.target-dir); this cargo always uses `./target`
+> ```
+>
+> 也就是 `nsh` 传的 `--target-dir` 被忽略，宿主依赖产物与 `--extern` 期望的位置对不上。这是 cargo 与 nsh 之间的交接问题，修法待定，别当成应用的 bug。
 
 ## 目录
 
