@@ -119,6 +119,8 @@ function drawOverlay(
   hovered: DetectedWindow | null,
   annotations: Annotation[],
   draft: Annotation | null,
+  /** The region the OCR mode is dragging out, in the screen image's pixels. */
+  ocrRect: Rect | null,
 ) {
   ctx.fillStyle = "#0B0C0D";
   ctx.fillRect(0, 0, size.width, size.height);
@@ -183,6 +185,28 @@ function drawOverlay(
     ctx.restore();
   }
 
+  // The OCR box: dashed, so it reads as "this part of the picture", not as a mark
+  if (ocrRect && ocrRect.width >= 2 && ocrRect.height >= 2) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vx, vy, vw, vh);
+    ctx.clip();
+    const ox = vp.x + ocrRect.x * vp.scale;
+    const oy = vp.y + ocrRect.y * vp.scale;
+    const ow = ocrRect.width * vp.scale;
+    const oh = ocrRect.height * vp.scale;
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = "#A8C7FA";
+    ctx.fillRect(ox, oy, ow, oh);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#A8C7FA";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeRect(ox, oy, ow, oh);
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   // Highlight frame: mint-blue for the auto-detected window, tonal blue otherwise
   const isAutoWindow = !selection && !dragRect && Boolean(hovered);
   const accent = isAutoWindow ? "#81C995" : "#A8C7FA";
@@ -237,7 +261,8 @@ type Drag =
       /** What was selected before this drag, restored if it turns out to be a click. */
       previous: { selection: Rect | null; annotations: Annotation[] };
     }
-  | { kind: "draw" };
+  | { kind: "draw" }
+  | { kind: "ocr"; start: Pt };
 
 export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   const canvasSize = signal({ width: 0, height: 0 });
@@ -250,6 +275,10 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   const toolbarSize = signal({ width: 0, height: 0 });
   const busy = signal(false);
   const status = signal("");
+  /** Reading text: dragging a box instead of drawing a mark, no tool active. */
+  const ocrActive = signal(false);
+  /** The OCR box being dragged out right now, in the screen image's pixels. */
+  const ocrRect = signal<Rect | null>(null);
   const canUndo = signal(false);
   const canRedo = signal(false);
 
@@ -298,6 +327,8 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     selection.set(rect);
     annotations.set([]);
     draft.set(null);
+    ocrActive.set(false);
+    ocrRect.set(null);
     past = [];
     future = [];
     syncHistory();
@@ -347,26 +378,37 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     }
   };
 
-  const ocrShot = async () => {
+  /** Reads the text of `rect` (screen image pixels) and puts it on the clipboard. */
+  const runOcrOn = async (rect: Rect) => {
     if (busy()) return;
     const session = props.session();
     busy.set(true);
-    status.set("准备识别选区文字…");
+    status.set("准备识别文字…");
     try {
-      const { text, lineCount } = await ocrCapture(session, selectedOrFull(), (text) =>
-        status.set(text),
-      );
+      const { text, lineCount } = await ocrCapture(session, rect, (step) => status.set(step));
       if (text.length === 0) {
-        status.set("选区内未检测到文字");
+        status.set("框里没识别到文字");
         return;
       }
       await Clipboard.writeText(text);
-      status.set(`已识别 ${lineCount} 行，文字已复制`);
+      status.set(`已识别 ${lineCount} 行，文字已复制 · 可继续拖框识别`);
     } catch (error) {
       status.set(error instanceof Error ? error.message : "识别失败");
     } finally {
       busy.set(false);
     }
+  };
+
+  /**
+   * Turns reading on or off. On, no tool is active: a drag inside the selection
+   * frames the text to read instead of drawing a mark; picking a tool leaves.
+   */
+  const toggleOcr = () => {
+    const next = !ocrActive();
+    ocrActive.set(next);
+    draft.set(null);
+    ocrRect.set(null);
+    status.set(next ? "在选区里拖一个框识别文字 · 点任一工具退出" : "");
   };
 
   const openAnnotator = () => {
@@ -439,6 +481,12 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
 
     const current = selection();
     if (current && pt.x >= current.x && pt.x <= current.x + current.width && pt.y >= current.y && pt.y <= current.y + current.height) {
+      if (ocrActive()) {
+        const start = clampToRect(pt, current);
+        ocrRect.set({ x: start.x, y: start.y, width: 0, height: 0 });
+        drag = { kind: "ocr", start };
+        return;
+      }
       const currentTool = tool();
       const singlePoint = currentTool === "step" || currentTool === "text";
       const start = clampToRect(pt, current);
@@ -479,6 +527,14 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     if (drag.kind === "marquee") {
       if (!movedEnough) return;
       dragRect.set(rectBetween(drag.start, pt));
+      return;
+    }
+
+    if (drag.kind === "ocr") {
+      if (!movedEnough) return;
+      const rect = selection();
+      if (!rect) return;
+      ocrRect.set(rectBetween(drag.start, clampToRect(pt, rect)));
       return;
     }
 
@@ -532,6 +588,17 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
       // A drag too small to be a selection leaves the previous one as it was.
       selection.set(state.previous.selection);
       annotations.set(state.previous.annotations);
+      return;
+    }
+
+    if (state.kind === "ocr") {
+      const rect = ocrRect();
+      ocrRect.set(null);
+      if (!rect || rect.width < 4 || rect.height < 4) {
+        status.set("拖一个框再识别 · 点任一工具退出");
+        return;
+      }
+      void runOcrOn(rect);
       return;
     }
 
@@ -606,6 +673,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
               hoveredWindow(),
               annotations(),
               draft(),
+              ocrRect(),
             )
           }
         />
@@ -661,7 +729,14 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         <CaptureToolbar
           anchor={toolbarAnchor()}
           onMeasure={measureToolbar}
-          onOcr={() => void ocrShot()}
+          ocrActive={ocrActive()}
+          onOcr={toggleOcr}
+          onPickTool={(id) => {
+            ocrActive.set(false);
+            ocrRect.set(null);
+            status.set("");
+            tool.set(id);
+          }}
           onCopy={() => void copyShot()}
           onSave={() => void saveShot()}
           onAnnotate={openAnnotator}

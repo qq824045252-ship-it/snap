@@ -17,7 +17,10 @@ export interface CaptureToolbarProps {
   anchor: ToolbarAnchor;
   /** Reports the toolbar's laid-out size, so the overlay can keep it on screen. */
   onMeasure: (size: { width: number; height: number }) => void;
+  /** Reading text: no tool is active and a drag frames what to read. */
+  ocrActive: boolean;
   onOcr: () => void;
+  onPickTool: (tool: Tool) => void;
   onCopy: () => void;
   onSave: () => void;
   onAnnotate: () => void;
@@ -183,8 +186,8 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
             <IconButton
               icon={entry().icon}
               label={entry().label}
-              active={tool() === entry().id}
-              onPress={() => tool.set(entry().id)}
+              active={!props.ocrActive && tool() === entry().id}
+              onPress={() => props.onPickTool(entry().id)}
             />
           )}
         </Each>
@@ -216,6 +219,7 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         <IconButton
           icon="ocr"
           label="框选 OCR"
+          active={props.ocrActive}
           disabled={props.busy}
           onPress={props.onOcr}
         />
