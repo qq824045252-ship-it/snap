@@ -92,7 +92,9 @@ fn is_han(c: char) -> bool {
 
 /// Joins WinRT OCR words cleanly: keeps spaces between Latin words and at the
 /// Han/Latin boundary, while removing the spurious spaces Windows.Media.Ocr
-/// inserts between adjacent CJK characters.
+/// inserts between adjacent CJK characters. Digits never get a space either:
+/// the engine splits a long run (an ID number arrives as "1101 0119 9001 ...")
+/// and "1990年1月1日" must read back joined.
 #[cfg(target_os = "windows")]
 fn join_ocr_words(words: &[String]) -> String {
     let mut out = String::new();
@@ -104,10 +106,14 @@ fn join_ocr_words(words: &[String]) -> String {
         if let (Some(prev), Some(next)) = (out.chars().last(), trimmed.chars().next()) {
             let prev_latin = is_ascii_word_char(prev);
             let next_latin = is_ascii_word_char(next);
-            if (prev_latin && next_latin)
+            let boundary = (prev_latin && next_latin)
                 || (prev_latin && is_han(next))
-                || (is_han(prev) && next_latin)
-            {
+                || (is_han(prev) && next_latin);
+            // A digit on either side of the boundary means one token was cut apart.
+            let inside_number = (prev.is_ascii_digit() && next.is_ascii_digit())
+                || (prev.is_ascii_digit() && is_han(next))
+                || (is_han(prev) && next.is_ascii_digit());
+            if boundary && !inside_number {
                 out.push(' ');
             }
         }
@@ -313,9 +319,22 @@ mod join_ocr_words_tests {
     fn keeps_space_at_han_latin_boundary() {
         assert_eq!(
             join_ocr_words(&to_words(&["项目", "Alpha", "2026", "验收"])),
-            "项目 Alpha 2026 验收"
+            "项目 Alpha 2026验收"
         );
         assert_eq!(join_ocr_words(&to_words(&["中文", "OCR", "测试"])), "中文 OCR 测试");
+    }
+
+    #[test]
+    fn keeps_split_numbers_together() {
+        assert_eq!(
+            join_ocr_words(&to_words(&["1101", "0119", "9001", "0112", "34"])),
+            "110101199001011234"
+        );
+        assert_eq!(
+            join_ocr_words(&to_words(&["1990", "年", "1", "月", "1", "日"])),
+            "1990年1月1日"
+        );
+        assert_eq!(join_ocr_words(&to_words(&["55", "℃", "恒", "温", "岛"])), "55℃恒温岛");
     }
 
     #[test]
