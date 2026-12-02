@@ -110,9 +110,11 @@ fn join_ocr_words(words: &[String]) -> String {
                 || (prev_latin && is_han(next))
                 || (is_han(prev) && next_latin);
             // A digit on either side of the boundary means one token was cut apart.
+            // The trailing X of an ID number is part of the same token too.
             let inside_number = (prev.is_ascii_digit() && next.is_ascii_digit())
                 || (prev.is_ascii_digit() && is_han(next))
-                || (is_han(prev) && next.is_ascii_digit());
+                || (is_han(prev) && next.is_ascii_digit())
+                || (prev.is_ascii_digit() && matches!(next, 'X' | 'x'));
             if boundary && !inside_number {
                 out.push(' ');
             }
@@ -335,6 +337,10 @@ mod join_ocr_words_tests {
             "1990年1月1日"
         );
         assert_eq!(join_ocr_words(&to_words(&["55", "℃", "恒", "温", "岛"])), "55℃恒温岛");
+        assert_eq!(
+            join_ocr_words(&to_words(&["11010119900101123", "X"])),
+            "11010119900101123X"
+        );
     }
 
     #[test]
