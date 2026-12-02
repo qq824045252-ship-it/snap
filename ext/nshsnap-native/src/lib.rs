@@ -1,7 +1,7 @@
 //! nshsnap's Rust: unified cross-platform local CJK+Latin OCR (lazy-loaded
-//! PP-OCRv6 via oar-ocr, models compiled in), on-demand screen capture (xcap),
-//! and native folder picker/scanner (rfd), exported to `App.tsx` as
-//! `nshsnap-native`'s `Ocr`, `Screen`, and `Folder` modules.
+//! PP-OCRv6 via oar-ocr, models compiled in), on-demand screen capture + window
+//! geometry detection (xcap), and native folder picker/scanner (rfd), exported
+//! to `App.tsx` as `nshsnap-native`'s `Ocr`, `Screen`, and `Folder` modules.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use image::{DynamicImage, ImageFormat};
@@ -168,20 +168,88 @@ pub struct Screen;
 
 #[module]
 impl Screen {
-    /// Captures the primary display and resolves with JSON:
-    /// `{"ok":true,"dataUrl":"data:image/png;base64,…","width":…,"height":…}`.
+    /// Captures the primary display plus visible top-to-bottom desktop window rects
+    /// in capture pixel coordinates:
+    /// `{"ok":true,"dataUrl":"data:image/png;base64,…","width":…,"height":…,"windows":[…]}`.
     pub async fn capture() -> String {
         match capture_inner() {
-            Ok((data_url, width, height)) => format!(
-                "{{\"ok\":true,\"dataUrl\":\"{}\",\"width\":{},\"height\":{}}}",
-                data_url, width, height
+            Ok((data_url, width, height, windows_json)) => format!(
+                "{{\"ok\":true,\"dataUrl\":\"{}\",\"width\":{},\"height\":{},\"windows\":[{}]}}",
+                data_url, width, height, windows_json
             ),
             Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
         }
     }
 }
 
-fn capture_inner() -> Result<(String, u32, u32), String> {
+fn collect_windows(mon_x: i32, mon_y: i32, mon_w: u32, mon_h: u32, img_w: u32, img_h: u32) -> String {
+    let Ok(all) = xcap::Window::all() else {
+        return String::new();
+    };
+    let my_pid = std::process::id();
+    let sx = if mon_w > 0 { img_w as f32 / mon_w as f32 } else { 1.0 };
+    let sy = if mon_h > 0 { img_h as f32 / mon_h as f32 } else { 1.0 };
+
+    let mut out: Vec<String> = Vec::new();
+    for win in all {
+        if win.is_minimized().unwrap_or(false) {
+            continue;
+        }
+        if win.pid().ok() == Some(my_pid) {
+            continue;
+        }
+        let Ok(wx) = win.x() else { continue };
+        let Ok(wy) = win.y() else { continue };
+        let Ok(ww) = win.width() else { continue };
+        let Ok(wh) = win.height() else { continue };
+        if ww < 24 || wh < 24 {
+            continue;
+        }
+
+        let title = win.title().unwrap_or_default();
+        let app_name = win.app_name().unwrap_or_default();
+        let trimmed_title = title.trim();
+        let trimmed_app = app_name.trim();
+        if trimmed_title.eq_ignore_ascii_case("Program Manager")
+            || trimmed_title.eq_ignore_ascii_case("Desktop")
+            || trimmed_title.eq_ignore_ascii_case("Windows Input Experience")
+        {
+            continue;
+        }
+
+        // Map desktop coordinates into captured image pixel coordinates and clamp to screen.
+        let x1 = ((wx - mon_x) as f32 * sx).clamp(0.0, img_w as f32);
+        let y1 = ((wy - mon_y) as f32 * sy).clamp(0.0, img_h as f32);
+        let x2 = ((wx - mon_x + ww as i32) as f32 * sx).clamp(0.0, img_w as f32);
+        let y2 = ((wy - mon_y + wh as i32) as f32 * sy).clamp(0.0, img_h as f32);
+        let cw = x2 - x1;
+        let ch = y2 - y1;
+        if cw < 24.0 || ch < 24.0 {
+            continue;
+        }
+
+        let label = if !trimmed_title.is_empty() {
+            trimmed_title
+        } else if !trimmed_app.is_empty() {
+            trimmed_app
+        } else {
+            "窗口"
+        };
+
+        out.push(format!(
+            "{{\"x\":{:.0},\"y\":{:.0},\"width\":{:.0},\"height\":{:.0},\"title\":\"{}\",\"appName\":\"{}\"}}",
+            x1,
+            y1,
+            cw,
+            ch,
+            json_escape(label),
+            json_escape(trimmed_app)
+        ));
+    }
+    out.join(",")
+}
+
+fn capture_inner() -> Result<(String, u32, u32, String), String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     let primary = monitors
         .into_iter()
@@ -192,10 +260,16 @@ fn capture_inner() -> Result<(String, u32, u32), String> {
                 .and_then(|all| all.into_iter().next())
         })
         .ok_or_else(|| "no display found".to_owned())?;
+    let mon_x = primary.x().unwrap_or(0);
+    let mon_y = primary.y().unwrap_or(0);
+    let mon_w = primary.width().unwrap_or(0);
+    let mon_h = primary.height().unwrap_or(0);
+
     let frame = primary.capture_image().map_err(|e| e.to_string())?;
     let (width, height) = frame.dimensions();
+    let windows_json = collect_windows(mon_x, mon_y, mon_w, mon_h, width, height);
     let image = DynamicImage::ImageRgba8(frame);
-    Ok((png_data_url(&image)?, width, height))
+    Ok((png_data_url(&image)?, width, height, windows_json))
 }
 
 /// Native folder picker & image scanner for one-off or pinned local folders.

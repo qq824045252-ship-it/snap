@@ -81,3 +81,20 @@ export interface ImportedFolder {
   pinned: boolean;
   count: number;
 }
+
+/** One visible desktop window rect in captured screen pixel coordinates (top-most first). */
+export interface DetectedWindow {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  appName: string;
+}
+
+export interface CaptureSession {
+  dataUrl: string;
+  width: number;
+  height: number;
+  windows: DetectedWindow[];
+}

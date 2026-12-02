@@ -5,6 +5,31 @@
 
 ## 跑起来
 
+本机用 `run.cmd`（增量构建 + 启动，绕开下面那个宿主编译问题）：
+
+```bat
+native\run.cmd                  :: 变了才编，然后开窗口
+native\run.cmd -Force           :: 无条件重编宿主和界面
+native\run.cmd -NoBuild         :: 不编译，直接开现有产物
+native\run.cmd -Close           :: 先关掉已经开着的窗口
+native\run.cmd -WindowSize 1440x900 -Trace
+```
+
+它分两条腿增量，产物位置固定：
+
+| 产物 | 谁编 | 位置 | 什么时候重编 |
+| --- | --- | --- | --- |
+| 宿主 exe | 官方 cargo，编 `.nsh/rust/windows-host` | `target/debug/nsh-app-nshsnap-native-windows-host.exe` | Rust 变了，约 16 秒 |
+| 界面 bundle | `nsh build` | `.nsh/out/bundle.nshc`（旁边带 `assets` 里的样图） | TSX / 资源变了，约 40 秒 |
+
+`nsh build` 每次都会顺手把 Rust 扩展重编一遍（不只是打包 TSX），所以改界面的等待时间由它决定。exe 单独跑的话必须带 bundle，双击不出窗口：
+
+```bat
+target\debug\nsh-app-nshsnap-native-windows-host.exe --bundle .nsh\out\bundle.nshc --name nshsnap --app-id dev.nshsnap.desktop
+```
+
+想回到 nsh 官方流程就是下面这条，本机目前跑不通，原因见下面的警告：
+
 ```bash
 cd native
 nsh run --target windows     # 或直接 nsh run（本机默认后端）
@@ -26,6 +51,10 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 > ```
 >
 > 也就是 `nsh` 传的 `--target-dir` 被忽略，宿主依赖产物与 `--extern` 期望的位置对不上。这是 cargo 与 nsh 之间的交接问题，修法待定，别当成应用的 bug。
+>
+> 另外实测（2026-12-02）：`nsh run` 会**先**起 dev server、把 TSX 编译好（`• Windows (VIVION) connected`），
+> 然后才去编它自己的宿主并失败退出，server 随之消失。所以「手动起 server + `--dev-server ws://…` 拿热重载」
+> 这条路也走不通，只能用 `run.cmd` 的静态 bundle。
 
 ## 目录
 
@@ -46,7 +75,10 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   标注按图片像素坐标存，缩放旋转不改数据，导出时按原图分辨率重绘。
 - 纯本地 OCR：`oar-ocr` + PP-OCRv6 Small（ONNX Runtime，静态链进 exe），模型和字表都编进二进制；
   支持整图或框选区域（`框选 OCR` → 拖框即识别），识别结果直接进剪贴板。
-- 截屏：`xcap` 抓主显示器，加入图库后可直接框选 OCR。
+- 截屏：点「截图」时主窗口先隐藏，`xcap` 抓主显示器的同时枚举桌面上可见窗口
+  （按 Z 序、排除自己与桌面外壳、按 DPI 折算成截屏像素坐标），然后在无边框全屏覆层里选：
+  悬停高亮窗口、单击一步截取，或拖出自定义区域后从底部确认条选「完成截图 / 截图并标注」；
+   Esc 或右键取消。结果进「截图」分组。全局快捷键 `Alt+A` 等同于点「截图」（应用在后台也生效）。
 - 导出：PNG 写入 `~/Pictures/nshsnap/`，OCR 文本写入同名 `.txt`，图像或文字可进剪贴板。
 
 ## OCR 模型怎么进来

@@ -1,11 +1,88 @@
-import { keymap, mount, Text, View } from "nsh";
-import { Window } from "nsh/desktop";
+import { effect, keymap, mount, signal, Text, View } from "nsh";
+import { Application, Tray, Window, isAvailable as desktopAvailable } from "nsh/desktop";
+import trayIcon from "./assets/tray.svg";
+import { CaptureOverlay } from "./src/components/CaptureOverlay";
 import { Gallery } from "./src/components/Gallery";
 import { Stage } from "./src/components/Stage";
 import { AnnotateDock, ViewerDock } from "./src/components/Toolbar";
 import { TopBar } from "./src/components/TopBar";
-import { restorePinnedFolders, savePng } from "./src/io";
-import { redo, step, toast, undo, view } from "./src/state";
+import {
+  cancelCapture,
+  captureScreen,
+  hideMainWindow,
+  registerCaptureShortcut,
+  restorePinnedFolders,
+  savePng,
+  showMainWindow,
+} from "./src/io";
+import { captureSession, notify, redo, step, toast, undo, view } from "./src/state";
+
+const launchAtLogin = signal(false);
+/** The keystroke the system took for the global screenshot hotkey; empty until it knows. */
+const captureShortcutLabel = signal("");
+
+let backgroundServiceStarted = false;
+
+function setupBackgroundService() {
+  if (!desktopAvailable) return;
+
+  // Keep the process, the loaded OCR engine and the gallery alive in the tray
+  // when the main window is closed; quitting is the tray menu's business.
+  Application.setQuitMode("explicit");
+
+  Application.on("reopen", () => showMainWindow());
+  Application.on("secondInstance", () => showMainWindow());
+
+  void Application.launchAtLogin()
+    .then((enabled) => launchAtLogin.set(enabled))
+    .catch(() => {});
+
+  // The hotkey works from any app, including while this window sits in the tray.
+  void registerCaptureShortcut().then((label) => {
+    if (label) captureShortcutLabel.set(label);
+  });
+
+  effect(() => {
+    const autoStart = launchAtLogin();
+    const shortcutText = captureShortcutLabel();
+    Tray.set({
+      icon: trayIcon,
+      tooltip: shortcutText ? `nshsnap · 后台常驻 (${shortcutText} 截图)` : "nshsnap · 后台常驻",
+      onClick: () => showMainWindow(),
+      menu: [
+        {
+          label: shortcutText ? `自定义截图 (${shortcutText})` : "自定义截图",
+          onSelect: () => void captureScreen(),
+        },
+        {
+          label: "显示主窗口",
+          onSelect: () => showMainWindow(),
+        },
+        { type: "separator" },
+        {
+          label: "开机自启动",
+          checked: autoStart,
+          onSelect: () => {
+            const next = !launchAtLogin();
+            void Application.setLaunchAtLogin(next)
+              .then(() => {
+                launchAtLogin.set(next);
+                notify(next ? "已开启开机自启动" : "已关闭开机自启动", "success");
+              })
+              .catch(() => {
+                notify("设置开机自启动失败", "error");
+              });
+          },
+        },
+        { type: "separator" },
+        {
+          label: "退出 nshsnap",
+          onSelect: () => Application.quit(),
+        },
+      ],
+    });
+  });
+}
 
 function Toast() {
   return (
@@ -68,6 +145,9 @@ function App() {
   // Restore any pinned local folders saved in Storage.
   void restorePinnedFolders();
 
+  // Alt+A works from any app, including while this window is in the background.
+  void registerCaptureShortcut();
+
   // Keyboard shortcuts (ignored while typing inside text inputs).
   keymap.bind("left", () => step(-1), { repeat: true, when: "notEditing" });
   keymap.bind("right", () => step(1), { repeat: true, when: "notEditing" });
@@ -120,13 +200,51 @@ function App() {
   );
 }
 
-mount(() => (
-  <Window
-    id="main"
-    title="nshsnap"
-    defaultSize={{ width: 1280, height: 840 }}
-    minSize={{ width: 940, height: 640 }}
-  >
-    <App />
-  </Window>
-));
+function Root() {
+  if (!backgroundServiceStarted) {
+    backgroundServiceStarted = true;
+    setupBackgroundService();
+  }
+
+  return (
+    <>
+      <Window
+        id="main"
+        title="nshsnap"
+        defaultSize={{ width: 1280, height: 840 }}
+        minSize={{ width: 940, height: 640 }}
+        // The close button hides the window into the tray instead of quitting,
+        // so the loaded model and the gallery stay in memory.
+        closeOnPress={false}
+        onClosePress={hideMainWindow}
+        ref={(win) => {
+          // Opened from a terminal, the window can come up behind it; take the
+          // keyboard so the in-app shortcuts work without a click first.
+          setTimeout(() => win.focus(), 80);
+        }}
+      >
+        <App />
+      </Window>
+      <If when={captureSession()}>
+        {(session) => (
+          <Window
+            id="capture"
+            title="nshsnap 截图"
+            frame="none"
+            defaultMode="fullScreen"
+            level="aboveDock"
+            taskbar={false}
+            resizable={false}
+            movable={false}
+            closeOnEscape
+            onClosePress={cancelCapture}
+          >
+            <CaptureOverlay session={session} />
+          </Window>
+        )}
+      </If>
+    </>
+  );
+}
+
+mount(Root);

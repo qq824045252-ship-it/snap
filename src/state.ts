@@ -2,6 +2,7 @@ import { Image, computed, signal } from "nsh";
 import type { PixelSize } from "nsh/types";
 import type {
   Annotation,
+  CaptureSession,
   GalleryItem,
   ImportedFolder,
   ImportedImage,
@@ -20,6 +21,7 @@ export const items = signal<GalleryItem[]>([]);
 export const folders = signal<ImportedFolder[]>([]);
 export const activeFolderPath = signal<string | null>(null);
 export const activeId = signal<string | null>(null);
+export const captureSession = signal<CaptureSession | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
 export const galleryCollapsed = signal(false);
 export const galleryFilter = signal<GalleryFilter>("all");

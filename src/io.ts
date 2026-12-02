@@ -1,13 +1,15 @@
 import { Clipboard, Image, OffscreenCanvas, Picker, Storage } from "nsh";
+import { GlobalShortcut, Window } from "nsh/desktop";
 import * as fs from "fs/promises";
 import * as os from "os";
 import type { CanvasProps } from "nsh";
 import { Folder, Ocr, Screen } from "nshsnap-native";
 import { paintScene } from "./draw";
-import type { GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
+import type { DetectedWindow, GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
 import {
   activeItem,
   addImages,
+  captureSession,
   folders,
   galleryFilter,
   notify,
@@ -98,8 +100,6 @@ async function renderRegion(
   const bytes = await canvasToBytes(outWidth, outHeight, (ctx) => {
     ctx.fillStyle = "#131314";
     ctx.fillRect(0, 0, outWidth, outHeight);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(
       item.src,
       area.x,
@@ -292,35 +292,164 @@ export async function restorePinnedFolders() {
   }
 }
 
-/** Captures the screen once, adds it to the gallery and immediately enables region OCR. */
+export function showMainWindow() {
+  const mainWin = Window.get("main");
+  if (mainWin) {
+    mainWin.show();
+    mainWin.focus();
+  }
+}
+
+export function hideMainWindow() {
+  Window.get("main")?.hide();
+}
+
+let mainWasVisibleBeforeCapture = false;
+let captureInFlight = false;
+
+/**
+ * Hides the main window if it is showing, captures desktop + visible window
+ * rects, and opens the fullscreen selector. A capture started from the tray's
+ * hotkey with the window already hidden leaves it hidden until it finishes.
+ */
 export async function captureScreen() {
-  notify("正在截取屏幕…", "info");
+  if (captureInFlight || captureSession()) return;
+  captureInFlight = true;
   try {
+    const mainWin = Window.get("main");
+    const state = mainWin?.state();
+    mainWasVisibleBeforeCapture = Boolean(state && state.visible && !state.minimized);
+    if (mainWasVisibleBeforeCapture) {
+      mainWin?.hide();
+      await new Promise((resolve) => setTimeout(resolve, 160));
+    }
+
     const raw = await Screen.capture();
     const result = JSON.parse(raw) as
-      | { ok: true; dataUrl: string; width: number; height: number }
+      | { ok: true; dataUrl: string; width: number; height: number; windows?: DetectedWindow[] }
       | { ok: false; error: string };
     if (!result.ok) {
+      if (mainWasVisibleBeforeCapture) showMainWindow();
       notify(`截屏失败：${result.error}`, "error");
       return;
     }
+    captureSession.set({
+      dataUrl: result.dataUrl,
+      width: result.width,
+      height: result.height,
+      windows: result.windows ?? [],
+    });
+  } catch (error) {
+    if (mainWasVisibleBeforeCapture) showMainWindow();
+    notify(error instanceof Error ? error.message : "截屏失败", "error");
+  } finally {
+    captureInFlight = false;
+  }
+}
+
+export function cancelCapture() {
+  captureSession.set(null);
+  // Esc in the hidden-in-the-tray state cancels the shot without pulling the
+  // main window over whatever the user is doing.
+  if (mainWasVisibleBeforeCapture) showMainWindow();
+}
+
+let captureShortcutRegistered: string | null = null;
+
+/**
+ * The keystrokes tried for the global screenshot hotkey, in order: Alt+Shift+A
+ * unless another app holds it, then Ctrl+Shift+X.
+ */
+const CAPTURE_SHORTCUTS = [
+  { shortcut: "alt+shift+a", label: "Alt+Shift+A" },
+  { shortcut: "mod+shift+x", label: "Ctrl+Shift+X" },
+] as const;
+
+/**
+ * Registers the screenshot hotkey with the system, so it fires while another
+ * app has the keyboard and the main window is hidden in the tray. Resolves with
+ * the keystroke the system took, or "" when another app held all of them.
+ */
+export async function registerCaptureShortcut(): Promise<string> {
+  if (captureShortcutRegistered !== null) return captureShortcutRegistered;
+  captureShortcutRegistered = "";
+  for (const { shortcut, label } of CAPTURE_SHORTCUTS) {
+    const taken = await GlobalShortcut.register(shortcut, () => {
+      if (!captureSession()) void captureScreen();
+    });
+    if (taken) {
+      captureShortcutRegistered = label;
+      break;
+    }
+  }
+  if (!captureShortcutRegistered) {
+    notify("全局截图快捷键被其他程序占用（Alt+Shift+A / Ctrl+Shift+X）", "error");
+  }
+  return captureShortcutRegistered;
+}
+
+/** Crops the chosen screen region (custom drag, auto-snapped window, or full screen) and adds it to 截图. */
+export async function finishCapture(rect: Rect | null, targetView: "viewer" | "annotate" = "viewer") {
+  const session = captureSession();
+  if (!session) return;
+  captureSession.set(null);
+
+  try {
+    let finalDataUrl = session.dataUrl;
+    let finalW = session.width;
+    let finalH = session.height;
+
+    if (rect) {
+      const clamped = clampRect(rect, session.width, session.height);
+      const isFull =
+        clamped.x === 0 &&
+        clamped.y === 0 &&
+        clamped.width === session.width &&
+        clamped.height === session.height;
+      if (!isFull) {
+        const bytes = await canvasToBytes(clamped.width, clamped.height, (ctx) => {
+          ctx.drawImage(
+            session.dataUrl,
+            clamped.x,
+            clamped.y,
+            clamped.width,
+            clamped.height,
+            0,
+            0,
+            clamped.width,
+            clamped.height,
+          );
+        });
+        finalDataUrl = `data:image/png;base64,${bytesToBase64(bytes)}`;
+        finalW = clamped.width;
+        finalH = clamped.height;
+      }
+    }
+
     addImages([
       {
         name: `shot_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`,
-        src: result.dataUrl,
-        width: result.width,
-        height: result.height,
+        src: finalDataUrl,
+        width: finalW,
+        height: finalH,
         source: "capture",
       },
     ]);
     if (galleryFilter() === "images" || galleryFilter() === "folders") {
       galleryFilter.set("capture");
     }
-    view.set("viewer");
-    ocrMode.set(true);
-    notify("已截屏，直接拖出选区即可框选 OCR", "success");
+    view.set(targetView);
+    ocrMode.set(targetView === "viewer");
+    showMainWindow();
+    notify(
+      targetView === "annotate"
+        ? `已截取 ${finalW}×${finalH}，已进入标注`
+        : `已截取 ${finalW}×${finalH}，左键拖框即可 OCR`,
+      "success",
+    );
   } catch (error) {
-    notify(error instanceof Error ? error.message : "截屏失败", "error");
+    showMainWindow();
+    notify(error instanceof Error ? error.message : "裁剪截图失败", "error");
   }
 }
 
