@@ -180,6 +180,103 @@ impl Screen {
             Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
         }
     }
+
+    /// Brings the app's own full-screen window (the capture overlay) to the
+    /// foreground and gives it the keyboard, returning whether it holds it.
+    ///
+    /// The overlay opens from a global hotkey, so the desktop still has another
+    /// app in front, and Windows refuses `SetForegroundWindow` from a process
+    /// that only received a hotkey: the window then never hears Enter or Escape.
+    /// Attaching to the foreground thread's input first is what Windows accepts.
+    pub async fn focus_overlay() -> bool {
+        foreground::focus_full_screen_window()
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod foreground {
+    use std::ffi::c_void;
+
+    type Hwnd = *mut c_void;
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(cb: unsafe extern "system" fn(Hwnd, isize) -> i32, lparam: isize) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+        fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn GetForegroundWindow() -> Hwnd;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+        fn BringWindowToTop(hwnd: Hwnd) -> i32;
+        fn AttachThreadInput(attach: u32, to: u32, what: i32) -> i32;
+        fn SetFocus(hwnd: Hwnd) -> Hwnd;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    /// The largest visible window of this process: the overlay, since the main
+    /// window is hidden while it is up.
+    unsafe extern "system" fn largest_of_ours(hwnd: Hwnd, lparam: isize) -> i32 {
+        let found = unsafe { &mut *(lparam as *mut (Hwnd, i64)) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != std::process::id() || unsafe { IsWindowVisible(hwnd) } == 0 {
+            return 1;
+        }
+        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return 1;
+        }
+        let area = (rect.right - rect.left) as i64 * (rect.bottom - rect.top) as i64;
+        if area > found.1 {
+            *found = (hwnd, area);
+        }
+        1
+    }
+
+    pub(super) fn focus_full_screen_window() -> bool {
+        unsafe {
+            let mut found: (Hwnd, i64) = (std::ptr::null_mut(), 0);
+            EnumWindows(largest_of_ours, &mut found as *mut _ as isize);
+            let (hwnd, area) = found;
+            if hwnd.is_null() || area <= 0 {
+                return false;
+            }
+            let front = GetForegroundWindow();
+            if front == hwnd {
+                return true;
+            }
+            let mine = GetCurrentThreadId();
+            let theirs = GetWindowThreadProcessId(front, std::ptr::null_mut());
+            let attached = !front.is_null() && theirs != 0 && theirs != mine
+                && AttachThreadInput(mine, theirs, 1) != 0;
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+            if attached {
+                AttachThreadInput(mine, theirs, 0);
+            }
+            GetForegroundWindow() == hwnd
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod foreground {
+    pub(super) fn focus_full_screen_window() -> bool {
+        false
+    }
 }
 
 fn collect_windows(mon_x: i32, mon_y: i32, mon_w: u32, mon_h: u32, img_w: u32, img_h: u32) -> String {

@@ -1,7 +1,7 @@
 import { Canvas, Text, View, effect, keymap, signal } from "nsh";
-import { GlobalShortcut } from "nsh/desktop";
 import type { Accessor, CanvasProps } from "nsh";
 import type { MouseEvent } from "nsh/types";
+import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
 import type { CaptureSession, DetectedWindow, Pt, Rect } from "../types";
 import { Chip } from "./Chip";
@@ -183,16 +183,18 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   keymap.bind("escape", () => cancelCapture());
   keymap.bind("enter", confirmCapture);
 
-  // The overlay can open while another app still owns the keyboard (the tray's
-  // hotkey), and Windows keeps the keyboard there: take Enter and Escape from
-  // the system too, so confirming and cancelling work without focusing first.
+  // The overlay opens from the tray hotkey, while another app still owns the
+  // keyboard: Windows keeps it there, so the window never hears Enter or Escape
+  // on its own. Take the foreground for this window (the platform's
+  // `SetForegroundWindow` is refused for a process that only got a hotkey, so
+  // the native side attaches to the foreground thread first).
   effect(() => {
-    void GlobalShortcut.register("enter", confirmCapture).catch(() => {});
-    void GlobalShortcut.register("escape", () => cancelCapture()).catch(() => {});
-    return () => {
-      GlobalShortcut.unregister("enter");
-      GlobalShortcut.unregister("escape");
+    const take = () => {
+      void Screen.focusOverlay().catch(() => {});
     };
+    take();
+    const timers = [60, 180, 400].map((delay) => setTimeout(take, delay));
+    return () => timers.forEach(clearTimeout);
   });
 
   const onMouseMove = (event: MouseEvent) => {

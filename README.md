@@ -115,8 +115,9 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 - 全局截图快捷键：`Alt+A` 等同于点「截图」，应用在后台、窗口藏在托盘里也生效；若被别的
   软件占用，启动时自动回退到 `Ctrl+Shift+X`，两个都被占用就在托盘菜单里提示。从托盘快捷键唤起时
   窗口本来就是隐藏的，按 Esc 取消不会把主窗口弹出来打断手上的活。
-  Windows 在前台锁下不让后台进程抢键盘，所以覆层打开期间 `Enter` / `Esc` 也临时注册成全局快捷键，
-  关掉覆层后立刻注销——不然你会看见覆层却没焦点，按什么都没反应。
+  覆层要自己把前台拿过来（`Screen.focusOverlay`：先 `AttachThreadInput` 到前台线程再
+  `SetForegroundWindow`，Windows 只认这一种），否则热键唤出的窗口没有键盘焦点，Enter/Esc 会落到
+  下面的程序里。**不注册任何全局的 Enter**——那会把整个系统的回车键劫走。
 - 后台常驻：点主窗口的 `×` 只是隐藏到系统托盘（`Application.setQuitMode("explicit")`），已加载的
   `oar-ocr` 引擎和图库都留在内存里，再唤出是秒开；真正退出要走托盘菜单的「退出 nshsnap」。
   托盘图标（`assets/tray.svg`，SVG 模板，跟随 Windows / macOS 深浅色任务栏）左键唤出并聚焦主窗口，
