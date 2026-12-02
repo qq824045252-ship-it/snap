@@ -62,6 +62,8 @@ export interface GalleryItem {
   rotation: number;
   annotations: Annotation[];
   ocr: OcrState;
+  /** Set when imported from a local folder (one-off or pinned). */
+  folderPath?: string;
 }
 
 export interface ImportedImage {
@@ -70,4 +72,12 @@ export interface ImportedImage {
   width: number;
   height: number;
   source?: Source;
+  folderPath?: string;
+}
+
+export interface ImportedFolder {
+  path: string;
+  name: string;
+  pinned: boolean;
+  count: number;
 }

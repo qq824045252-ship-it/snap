@@ -4,6 +4,7 @@ test("opens on the viewer with the gallery and floating viewer dock", async () =
   const app = await open("./App.tsx");
   expect(app.texts()).toContain("nshsnap");
   expect(app.texts()).toContain("打开图片");
+  expect(app.texts()).toContain("导入文件夹");
   expect(app.texts()).toContain("图库");
   expect(app.texts()).toContain("框选 OCR");
   expect(app.texts()).toContain("保存 PNG");

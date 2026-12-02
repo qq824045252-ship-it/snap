@@ -1,15 +1,29 @@
-import { Clipboard, Image, OffscreenCanvas, Picker } from "nsh";
+import { Clipboard, Image, OffscreenCanvas, Picker, Storage } from "nsh";
 import * as fs from "fs/promises";
 import * as os from "os";
 import type { CanvasProps } from "nsh";
-import { Ocr, Screen } from "nshsnap-native";
+import { Folder, Ocr, Screen } from "nshsnap-native";
 import { paintScene } from "./draw";
-import type { GalleryItem, OcrLine, Rect } from "./types";
-import { activeItem, addImages, notify, ocrMode, selectItem, setOcr, view } from "./state";
+import type { GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
+import {
+  activeItem,
+  addImages,
+  folders,
+  galleryFilter,
+  notify,
+  ocrMode,
+  removeFolderState,
+  replaceFolderImages,
+  selectItem,
+  setFolderPinned,
+  setOcr,
+  view,
+} from "./state";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 
 const IMAGE_FILTER = { name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] };
+const PINNED_FOLDERS_KEY = "nshsnap.pinnedFolders.v1";
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -145,6 +159,133 @@ export async function importImages() {
     notify(`已打开 ${accepted.length} 张图片`, "success");
   } catch (error) {
     notify(error instanceof Error ? error.message : "打开图片失败", "error");
+  }
+}
+
+async function savePinnedFolders() {
+  const pinnedPaths = folders()
+    .filter((entry) => entry.pinned)
+    .map((entry) => entry.path);
+  try {
+    await Storage.setItem(PINNED_FOLDERS_KEY, JSON.stringify(pinnedPaths));
+  } catch {
+    // Best-effort persistence.
+  }
+}
+
+async function loadFolder(
+  dirPath: string,
+  options: { pinned: boolean; selectFirst: boolean; silent?: boolean },
+): Promise<number> {
+  const raw = await Folder.scan(dirPath);
+  const parsed = JSON.parse(raw) as
+    | {
+        ok: true;
+        name: string;
+        path: string;
+        files: { path: string; name: string; width: number; height: number }[];
+      }
+    | { ok: false; error: string };
+
+  if (!parsed.ok) {
+    if (!options.silent) notify(`导入文件夹失败：${parsed.error}`, "error");
+    return 0;
+  }
+
+  const loaded: ImportedImage[] = [];
+  for (const file of parsed.files) {
+    try {
+      const imgRaw = await Folder.read(file.path);
+      const imgResult = JSON.parse(imgRaw) as
+        | { ok: true; dataUrl: string }
+        | { ok: false; error: string };
+      if (!imgResult.ok) continue;
+      loaded.push({
+        name: file.name,
+        src: imgResult.dataUrl,
+        width: file.width,
+        height: file.height,
+        source: "local",
+        folderPath: parsed.path,
+      });
+    } catch {
+      // Skip unreadable file.
+    }
+  }
+
+  if (loaded.length === 0) {
+    if (!options.silent) notify("该文件夹内未找到支持的图片", "info");
+    return 0;
+  }
+
+  replaceFolderImages(
+    {
+      path: parsed.path,
+      name: parsed.name,
+      pinned: options.pinned,
+      count: loaded.length,
+    },
+    loaded,
+    options.selectFirst,
+  );
+  return loaded.length;
+}
+
+/** One-off folder import into the 本地 gallery; user can pin it afterwards to persist across restarts. */
+export async function importFolder() {
+  try {
+    const raw = await Folder.pick();
+    const picked = JSON.parse(raw) as { ok: true; path: string | null };
+    if (!picked.path) return;
+
+    notify("正在导入文件夹…", "info");
+    const count = await loadFolder(picked.path, { pinned: false, selectFirst: true });
+    if (count > 0) {
+      if (galleryFilter() === "capture") galleryFilter.set("local");
+      view.set("viewer");
+      ocrMode.set(false);
+      notify(`已导入 ${count} 张图片，可在左侧点击「钉住」保持`, "success");
+    }
+  } catch (error) {
+    notify(error instanceof Error ? error.message : "导入文件夹失败", "error");
+  }
+}
+
+export async function togglePinFolder(path: string) {
+  const target = folders().find((entry) => entry.path === path);
+  if (!target) return;
+  const nextPinned = !target.pinned;
+  setFolderPinned(path, nextPinned);
+  await savePinnedFolders();
+  notify(
+    nextPinned ? `已钉住「${target.name}」，下次启动自动加载` : `已取消钉住「${target.name}」`,
+    "info",
+  );
+}
+
+export async function removeFolder(path: string) {
+  const target = folders().find((entry) => entry.path === path);
+  removeFolderState(path);
+  await savePinnedFolders();
+  if (target) notify(`已移除文件夹「${target.name}」`, "info");
+}
+
+let restoredPinned = false;
+
+export async function restorePinnedFolders() {
+  if (restoredPinned) return;
+  restoredPinned = true;
+  try {
+    const raw = await Storage.getItem(PINNED_FOLDERS_KEY);
+    if (!raw) return;
+    const paths = JSON.parse(raw) as unknown;
+    if (!Array.isArray(paths)) return;
+    for (const entry of paths) {
+      if (typeof entry !== "string" || !entry) continue;
+      await loadFolder(entry, { pinned: true, selectFirst: false, silent: true });
+    }
+  } catch {
+    // Ignore corrupt storage or headless environments without folder access.
   }
 }
 

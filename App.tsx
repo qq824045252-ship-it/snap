@@ -1,10 +1,11 @@
-import { mount, Text, View } from "nsh";
+import { keymap, mount, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Gallery } from "./src/components/Gallery";
 import { Stage } from "./src/components/Stage";
 import { AnnotateDock, ViewerDock } from "./src/components/Toolbar";
 import { TopBar } from "./src/components/TopBar";
-import { toast, view } from "./src/state";
+import { restorePinnedFolders, savePng } from "./src/io";
+import { redo, step, toast, undo, view } from "./src/state";
 
 function Toast() {
   return (
@@ -64,6 +65,41 @@ function Toast() {
 }
 
 function App() {
+  // Restore any pinned local folders saved in Storage.
+  void restorePinnedFolders();
+
+  // Keyboard shortcuts (ignored while typing inside text inputs).
+  keymap.bind("left", () => step(-1), { repeat: true, when: "notEditing" });
+  keymap.bind("right", () => step(1), { repeat: true, when: "notEditing" });
+  keymap.bind(
+    "mod+z",
+    () => {
+      if (view() === "annotate") undo();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind(
+    "mod+y",
+    () => {
+      if (view() === "annotate") redo();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind(
+    "mod+shift+z",
+    () => {
+      if (view() === "annotate") redo();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind(
+    "mod+s",
+    () => {
+      void savePng();
+    },
+    { when: "notEditing" },
+  );
+
   return (
     <View style={{ flex: 1, flexDirection: "column", backgroundColor: "#131314" }}>
       <TopBar />

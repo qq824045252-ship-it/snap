@@ -1,12 +1,23 @@
 import { Image, computed, signal } from "nsh";
 import type { PixelSize } from "nsh/types";
-import type { Annotation, GalleryItem, ImportedImage, OcrLine, OcrState, Pt, Rect, Tool } from "./types";
+import type {
+  Annotation,
+  GalleryItem,
+  ImportedFolder,
+  ImportedImage,
+  OcrLine,
+  OcrState,
+  Pt,
+  Rect,
+  Tool,
+} from "./types";
 import pavilionDusk from "../assets/pavilion_dusk.jpg";
 import studioDesk from "../assets/studio_desk.jpg";
 
 export type GalleryFilter = "all" | "local" | "capture";
 
 export const items = signal<GalleryItem[]>([]);
+export const folders = signal<ImportedFolder[]>([]);
 export const activeId = signal<string | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
 export const galleryCollapsed = signal(false);
@@ -93,9 +104,79 @@ export function addImages(images: ImportedImage[], select = true) {
     rotation: 0,
     annotations: [],
     ocr: emptyOcr(),
+    folderPath: image.folderPath,
   }));
   items.set([...created, ...items()]);
   if (select && created.length > 0) selectItem(created[0].id);
+}
+
+export function replaceFolderImages(
+  folder: ImportedFolder,
+  images: ImportedImage[],
+  selectFirst: boolean,
+) {
+  const existing = folders().find((entry) => entry.path === folder.path);
+  const nextFolder: ImportedFolder = {
+    ...folder,
+    pinned: existing ? existing.pinned || folder.pinned : folder.pinned,
+    count: images.length,
+  };
+  folders.set([nextFolder, ...folders().filter((entry) => entry.path !== folder.path)]);
+
+  const removedIds = new Set(
+    items()
+      .filter((item) => item.folderPath === folder.path)
+      .map((item) => item.id),
+  );
+  for (const id of removedIds) historyMap.delete(id);
+
+  const created: GalleryItem[] = images.map((image) => ({
+    id: nextId("img"),
+    name: image.name,
+    source: "local",
+    src: image.src,
+    width: image.width,
+    height: image.height,
+    rotation: 0,
+    annotations: [],
+    ocr: emptyOcr(),
+    folderPath: folder.path,
+  }));
+
+  const kept = items().filter((item) => item.folderPath !== folder.path);
+  items.set([...created, ...kept]);
+
+  if ((selectFirst || (activeId() !== null && removedIds.has(activeId()!))) && created.length > 0) {
+    selectItem(created[0].id);
+  }
+}
+
+export function setFolderPinned(path: string, pinned: boolean) {
+  folders.set(
+    folders().map((entry) => (entry.path === path ? { ...entry, pinned } : entry)),
+  );
+}
+
+export function removeFolderState(path: string) {
+  folders.set(folders().filter((entry) => entry.path !== path));
+  const removedIds = new Set(
+    items()
+      .filter((item) => item.folderPath === path)
+      .map((item) => item.id),
+  );
+  for (const id of removedIds) historyMap.delete(id);
+
+  const rest = items().filter((item) => item.folderPath !== path);
+  items.set(rest);
+
+  if (activeId() !== null && removedIds.has(activeId()!)) {
+    activeId.set(rest[0]?.id ?? null);
+    region.set(null);
+    draft.set(null);
+    ocrMode.set(false);
+    syncHistory();
+    fitToStage();
+  }
 }
 
 export function selectItem(id: string) {
@@ -109,8 +190,17 @@ export function selectItem(id: string) {
 
 export function deleteItem(id: string) {
   historyMap.delete(id);
+  const target = items().find((item) => item.id === id);
   const rest = items().filter((item) => item.id !== id);
   items.set(rest);
+  if (target?.folderPath) {
+    const remainingCount = rest.filter((item) => item.folderPath === target.folderPath).length;
+    folders.set(
+      folders().map((entry) =>
+        entry.path === target.folderPath ? { ...entry, count: remainingCount } : entry,
+      ),
+    );
+  }
   if (activeId() === id) {
     activeId.set(rest[0]?.id ?? null);
     region.set(null);
@@ -123,9 +213,13 @@ export function deleteItem(id: string) {
 
 export function step(direction: 1 | -1) {
   const list = filteredItems();
+  if (list.length === 0) return;
   const currentId = activeId();
   const index = list.findIndex((item) => item.id === currentId);
-  if (index === -1) return;
+  if (index === -1) {
+    selectItem(list[0].id);
+    return;
+  }
   const next = list[index + direction];
   if (next) selectItem(next.id);
 }

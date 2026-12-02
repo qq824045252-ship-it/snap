@@ -1,11 +1,12 @@
 import { Image, Scroll, Text, View } from "nsh";
 import type { Accessor } from "nsh";
-import type { GalleryItem, Source } from "../types";
-import { importImages } from "../io";
+import type { GalleryItem, ImportedFolder, Source } from "../types";
+import { importFolder, importImages, removeFolder, togglePinFolder } from "../io";
 import {
   activeId,
   deleteItem,
   filteredItems,
+  folders,
   galleryCollapsed,
   galleryFilter,
   selectItem,
@@ -49,6 +50,85 @@ function FilterTab(props: { id: GalleryFilter; label: string }) {
       >
         {props.label}
       </Text>
+    </View>
+  );
+}
+
+function FolderRow(props: { folder: Accessor<ImportedFolder> }) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingLeft: 10,
+        paddingRight: 6,
+        paddingTop: 6,
+        paddingBottom: 6,
+        borderRadius: 10,
+        backgroundColor: props.folder().pinned ? "rgba(168,199,250,0.12)" : "#161718",
+      }}
+    >
+      <View style={{ flex: 1, flexDirection: "column", gap: 1 }}>
+        <Text
+          style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: props.folder().pinned ? "#DCE5F5" : "#C4C7C5",
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {props.folder().name}
+        </Text>
+        <Text style={{ fontSize: 10, color: "#8E918F" }}>
+          {`${props.folder().count} 张 · ${props.folder().pinned ? "已钉住" : "本次有效"}`}
+        </Text>
+      </View>
+
+      <View
+        role="button"
+        onPress={() => void togglePinFolder(props.folder().path)}
+        style={{
+          height: 22,
+          paddingLeft: 8,
+          paddingRight: 8,
+          borderRadius: 999,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: props.folder().pinned ? "#A8C7FA" : "#282A2C",
+          cursor: "pointer",
+        }}
+        hoverStyle={{
+          backgroundColor: props.folder().pinned ? "#C2D9FF" : "#333537",
+        }}
+      >
+        <Text
+          style={{
+            fontSize: 10.5,
+            fontWeight: 600,
+            color: props.folder().pinned ? "#062E6F" : "#C4C7C5",
+          }}
+        >
+          {props.folder().pinned ? "已钉" : "钉住"}
+        </Text>
+      </View>
+
+      <View
+        role="button"
+        onPress={() => void removeFolder(props.folder().path)}
+        style={{
+          width: 22,
+          height: 22,
+          borderRadius: 11,
+          alignItems: "center",
+          justifyContent: "center",
+          cursor: "pointer",
+        }}
+        hoverStyle={{ backgroundColor: "rgba(242,139,130,0.16)" }}
+      >
+        <Text style={{ fontSize: 10.5, color: "#8E918F" }}>✕</Text>
+      </View>
     </View>
   );
 }
@@ -138,21 +218,21 @@ export function Gallery() {
       else={
         <View
           style={{
-            width: 244,
+            width: 256,
             flexDirection: "column",
             borderRightWidth: 1,
             borderRightColor: "rgba(255,255,255,0.08)",
             backgroundColor: "#1E1F20",
           }}
         >
-          {/* Open image + collapse */}
+          {/* Open image + Import folder + collapse */}
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
-              gap: 8,
+              gap: 6,
               paddingLeft: 12,
-              paddingRight: 12,
+              paddingRight: 10,
               paddingTop: 12,
               paddingBottom: 10,
             }}
@@ -160,13 +240,16 @@ export function Gallery() {
             <View style={{ flex: 1 }}>
               <Chip label="打开图片" tone="solid" onPress={() => void importImages()} />
             </View>
+            <View style={{ flex: 1 }}>
+              <Chip label="导入文件夹" tone="subtle" onPress={() => void importFolder()} />
+            </View>
             <View
               role="button"
               onPress={() => galleryCollapsed.set(true)}
               style={{
-                width: 30,
-                height: 30,
-                borderRadius: 15,
+                width: 28,
+                height: 28,
+                borderRadius: 14,
                 alignItems: "center",
                 justifyContent: "center",
                 cursor: "pointer",
@@ -192,6 +275,35 @@ export function Gallery() {
               </Each>
             </View>
           </View>
+
+          {/* Imported / pinned folders strip (visible in 全部 and 本地) */}
+          <If when={galleryFilter() !== "capture" && folders().length > 0}>
+            <View
+              style={{
+                flexDirection: "column",
+                gap: 4,
+                paddingLeft: 10,
+                paddingRight: 10,
+                paddingBottom: 10,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  letterSpacing: 1,
+                  color: "#7C8085",
+                  paddingLeft: 4,
+                  paddingBottom: 2,
+                }}
+              >
+                本地文件夹
+              </Text>
+              <Each of={folders()} key={(folder) => folder.path}>
+                {(folder) => <FolderRow folder={folder} />}
+              </Each>
+            </View>
+          </If>
 
           {/* List header */}
           <View
