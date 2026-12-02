@@ -32,6 +32,17 @@ export const textDraft = signal("标注");
 export const stepCounter = signal(1);
 export const zoom = signal(0.8);
 export const pan = signal<Pt>({ x: 0, y: 0 });
+/**
+ * How each image opens once the stage knows its size: a screenshot at its own
+ * pixels, everything else fitted to the stage. Showing a 1:1 grab shrunk into
+ * the viewport is what makes a crisp screen look soft.
+ */
+const openMode = new Map<string, "fit" | "actual">();
+
+export function openModeOf(id: string): "fit" | "actual" {
+  return openMode.get(id) ?? "fit";
+}
+
 export const draft = signal<Annotation | null>(null);
 export const region = signal<Rect | null>(null);
 export const ocrMode = signal(false);
@@ -107,7 +118,11 @@ function syncHistory() {
   canRedo.set((stack?.future.length ?? 0) > 0);
 }
 
-export function addImages(images: ImportedImage[], select = true) {
+export function addImages(
+  images: ImportedImage[],
+  select = true,
+  mode: "fit" | "actual" = "fit",
+) {
   const created: GalleryItem[] = images.map((image) => ({
     id: nextId("img"),
     name: image.name,
@@ -120,6 +135,7 @@ export function addImages(images: ImportedImage[], select = true) {
     ocr: emptyOcr(),
     folderPath: image.folderPath,
   }));
+  for (const item of created) openMode.set(item.id, mode);
   items.set([...created, ...items()]);
   if (select && created.length > 0) selectItem(created[0].id);
 }
@@ -210,7 +226,6 @@ export function removeFolderState(path: string) {
     draft.set(null);
     ocrMode.set(false);
     syncHistory();
-    fitToStage();
   }
 }
 
@@ -220,7 +235,6 @@ export function selectItem(id: string) {
   draft.set(null);
   ocrMode.set(false);
   syncHistory();
-  fitToStage();
 }
 
 export function deleteItem(id: string) {
@@ -243,7 +257,6 @@ export function deleteItem(id: string) {
     draft.set(null);
     ocrMode.set(false);
     syncHistory();
-    fitToStage();
   }
 }
 

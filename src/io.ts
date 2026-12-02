@@ -427,6 +427,7 @@ export async function finishCapture(rect: Rect | null, targetView: "viewer" | "a
       }
     }
 
+    // A capture opens at its own pixels, not shrunk to the viewport.
     addImages([
       {
         name: `shot_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`,
@@ -435,7 +436,7 @@ export async function finishCapture(rect: Rect | null, targetView: "viewer" | "a
         height: finalH,
         source: "capture",
       },
-    ]);
+    ], true, "actual");
     if (galleryFilter() === "images" || galleryFilter() === "folders") {
       galleryFilter.set("capture");
     }

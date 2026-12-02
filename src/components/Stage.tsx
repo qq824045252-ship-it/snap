@@ -5,6 +5,7 @@ import type { Pt } from "../types";
 import { runOcr } from "../io";
 import {
   activeItem,
+  actualSize,
   color,
   commitAnnotations,
   draft,
@@ -13,6 +14,7 @@ import {
   nextId,
   notify,
   ocrMode,
+  openModeOf,
   pan,
   region,
   stageSize,
@@ -48,7 +50,10 @@ export function Stage() {
     const key = `${item.id}:${item.rotation}:${Math.round(size.width)}x${Math.round(size.height)}`;
     if (key === fitKey) return;
     fitKey = key;
-    fitToStage();
+    // A capture opens at its own pixels: what was on the screen stays as sharp
+    // as it was, instead of being shrunk into the viewport on the way in.
+    if (openModeOf(item.id) === "actual") actualSize();
+    else fitToStage();
   });
 
   const imageAt = (x: number, y: number): Pt | null => {
