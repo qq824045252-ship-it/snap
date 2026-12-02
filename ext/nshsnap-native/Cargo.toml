@@ -17,3 +17,15 @@ rfd = "0.15"
 # embedded from ./models with `include_bytes!`/`include_str!`, so recognising
 # never reaches the network and never reads a model file at runtime.
 oar-ocr = { version = "0.11" }
+
+# The clipboard writer sets CF_DIB / CF_DIBV5 / CF_BITMAP itself: the platform's
+# `Clipboard.writeImage` only puts the registered "PNG" format on the Windows
+# clipboard, which WeChat, QQ, Office and Paint do not paste.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+] }

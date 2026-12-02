@@ -91,8 +91,10 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `src/state.ts` | 全部状态与动作（信号、图库、标注历史、缩放平移、OCR 状态、提示） |
 | `src/draw.ts` | 一个绘制函数同时服务屏幕与导出：图片、标注、草稿、OCR 高亮、选区 |
 | `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、剪贴板 |
-| `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`Chip` |
-| `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize`、`Screen.capture` 与 `Folder.*`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
+| `src/capture.ts` | 截图覆层用到的合成与动作：裁选区 + 画标注、选区 OCR、复制、保存 |
+| `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`Chip` |
+| `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize`、`Screen.capture`、`Folder.*` 与 `ClipboardImage.write`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
+| `ext/nshsnap-native/src/clipboard_image.rs` | 剪贴板多格式写图（`CF_DIBV5` / `CF_DIB` / `PNG`），见下面「剪贴板」一节 |
 | `ext/nshsnap-native/models/` | PP-OCRv6 Small 的两个 `.onnx`（det 9.88 MB、rec 21.2 MB）与 `ppocrv6_dict.txt`，`include_bytes!` / `include_str!` 编进二进制；来源、校验值与许可见 [`models/NOTICE.md`](ext/nshsnap-native/models/NOTICE.md) |
 
 ## 功能
@@ -107,8 +109,13 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   支持整图或框选区域（`框选 OCR` → 拖框即识别），识别结果直接进剪贴板。
 - 截屏：点「截图」时主窗口先隐藏，`xcap` 抓主显示器的同时枚举桌面上可见窗口
   （按 Z 序、排除自己与桌面外壳、按 DPI 折算成截屏像素坐标），然后在无边框全屏覆层里选：
-  悬停高亮窗口、单击一步截取，或拖出自定义区域后从底部确认条选「完成截图 / 截图并标注」；
-  `Enter` 确认当前选区（没有选区就整屏），`Esc` 或右键取消。结果进「截图」分组。
+  悬停高亮窗口、单击选中该窗口、拖出自定义区域。选区确定后**工具条贴着选区出现**
+  （默认在选区下方；下方放不下就翻到上方，两边都不够才钉在屏幕底边），左边与选区对齐、
+  永远在屏幕内。工具条就是整个标注菜单：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字、
+  六种颜色、线宽、撤销 / 重做 / 清空，外加 `框选 OCR`、`复制`、`保存`、`去标注`、`重选`、`取消`。
+  标注直接画在选区里（按屏幕像素存，裁切时平移），`复制` 会先合成「选区 + 标注」再进剪贴板，
+  `保存` 落 `~/Pictures/nshsnap/`，两者都会把这张图留在「截图」分组；`去标注` 带着已有标注进主窗口标注器。
+  `Enter` 复制（没有选区就整屏），`Esc` 或右键取消。结果进「截图」分组。
   **截完按 1:1 打开**（工具条的 `100%`），不自动缩进窗口——之前默认「适应窗口」，
   2560 宽的截图塞进 1300 的窗口就是 45%，屏幕上的清晰文字一进来就糊，这是最容易误判成
   「截图糊了」的地方。要整张看再点「适应」，其它图片（打开/导入的）仍然默认适应窗口。
@@ -125,6 +132,20 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   `"singleInstance": true` 让重复启动只唤起已在跑的那个实例，不开第二个进程。
 - 应用图标：`"icon": "assets/icon.png"`（1024² PNG），exe、任务栏和 Alt-Tab 用它。
 - 导出：PNG 写入 `~/Pictures/nshsnap/`，OCR 文本写入同名 `.txt`，图像或文字可进剪贴板。
+
+### 剪贴板（为什么不是 `Clipboard.writeImage`）
+
+复制图像走 `ext/nshsnap-native/src/clipboard_image.rs` 的 `ClipboardImage.write`，一次写入
+`CF_DIBV5`、`CF_DIB` 和注册格式 `PNG`：
+
+- nsh 0.7.2 的 `Clipboard.writeImage` 在 Windows 上**只**写注册格式 `PNG`
+  （`nsh-platform-windows` 的 `Command::SetClipboardImage`）。浏览器、截图工具、nsh 自己都认这个格式，
+  但微信 / QQ / Office / 画图只读 `CF_DIB` 系，于是「复制图像」在这些软件里粘不出来——这就是原来那个 bug。
+- **不写 `CF_BITMAP`**：GDI 位图属于写入进程，进程一退句柄就失效，而剪贴板仍然对外宣告这个格式；
+  实测此时 `System.Windows.Forms.Clipboard.GetImage()` 返回 null（.NET 先要 "Bitmap"），
+  不写它则同一调用能拿到正确像素。系统本来就会按需从 `CF_DIB` 生成 `CF_BITMAP`。
+- 写入失败（剪贴板被占用）会重试约 20 次；仍失败时 TS 侧回退到 `Clipboard.writeImage`，
+  至少浏览器/nsh 之间还能粘。
 
 ## OCR 模型怎么进来
 
@@ -181,6 +202,14 @@ cd native/ext/nshsnap-native && cargo test --offline --lib
 - 托盘常驻（2026-12-02 实测）：点 `×` 后主窗口 `IsWindowVisible=false`、进程仍在；再启动第二次只起一个进程。
 - 全局快捷键：`Alt+A` 被应用持有（`RegisterHotKey` 返回 `ERROR_HOTKEY_ALREADY_REGISTERED` 证明），
   隐身态按 `Alt+A` 能弹出 0,0–2560×1440 的全屏覆层，主窗口保持隐藏。
+- 截图覆层（2026-12-02，2560×1440 / 150% DPI 实机）：拖出选区后工具条**贴着选区下方**出现、
+  左边缘对齐、不压住选区；工具条里的标注工具在选区里画得出来（箭头 / 矩形 / 椭圆 / 画笔 / 序号 /
+  文字 / 撤销 / 清空都点过），选区外不串色。
+- 剪贴板（2026-12-02）：`ClipboardImage.write` 写入后，独立进程用 `EnumClipboardFormats` 看到
+  `CF_DIBV5` / `CF_DIB` / `PNG`，`System.Windows.Forms.Clipboard.GetImage()` 能解出图像且像素正确；
+  覆层里按 `Enter` 复制真实窗口（1488×1004）后，同一调用拿到同尺寸图像。Rust 侧另有一条
+  `#[ignore]` 的回归测试 `clipboard_image::tests::writes_the_formats_windows_apps_paste_from`
+  （`cargo test --offline --lib -- --ignored` 手动跑，会覆盖系统剪贴板）。
 - 单实例与图标（`nsh package --target windows` 打出来的 `shsnap.exe`）：第二次启动 5 秒内自行退出、
   第一个实例的主窗口被唤出；exe / 任务栏图标是 `assets/icon.png` 那一版。
 
@@ -194,7 +223,9 @@ cd native/ext/nshsnap-native && cargo test --offline --lib
   通过，把 `generated/chinese-ocr-test.png` 喂给同一套 `recognize_inner` 得到
   `中文OCR测试：你好，世界！` 与 `项目 Alpha 2026 验收` 两行，坐标合理；但还没在真实窗口里跑过
   整图 / 框选识别，`nsh run` 仍被文首那个宿主编译问题挡着。
-- 「标注」模式切换在真实窗口里点了没反应（headless 测试未跑完），标注工具、撤销重做只在代码层面完成。
-- 框选 OCR 的拖框交互、截屏按钮、剪贴板读写、文字标注的输入框都没在真实窗口里走过一遍。
+- 覆层工具条的「翻到选区上方」分支、`框选 OCR` 按钮和 `保存` 按钮还没逐个实机点过：
+  位置计算与合成逻辑和已跑通的复制共用一条路，OCR 与主窗口的「框选 OCR」共用
+  `recognizeImageRegion`，保存与 `保存 PNG` 共用 `savePngDataUrl`。
+- 主窗口「标注」页的切换、文字标注输入框还没在真实窗口里完整走过一遍。
 - `nsh run --target web` 在本机不可用：wasm 目标需要 clang，本机没装。
 - 马赛克 / 高斯模糊没有实现：Canvas 读不到像素（无 `getImageData`），要做需在 Rust 侧补。

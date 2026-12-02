@@ -131,7 +131,7 @@ export function addImages(
     width: image.width,
     height: image.height,
     rotation: 0,
-    annotations: [],
+    annotations: image.annotations ?? [],
     ocr: emptyOcr(),
     folderPath: image.folderPath,
   }));

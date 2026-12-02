@@ -1,9 +1,13 @@
-import { Canvas, Text, View, effect, keymap, signal } from "nsh";
+import { Canvas, Clipboard, Text, View, effect, keymap, signal } from "nsh";
 import type { Accessor, CanvasProps } from "nsh";
 import type { MouseEvent } from "nsh/types";
 import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
-import type { CaptureSession, DetectedWindow, Pt, Rect } from "../types";
+import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
+import { drawAnnotation } from "../draw";
+import { color, nextId, notify, stepCounter, strokeWidth, textDraft, tool } from "../state";
+import type { Annotation, CaptureSession, DetectedWindow, Pt, Rect } from "../types";
+import { CaptureToolbar } from "./CaptureToolbar";
 import { Chip } from "./Chip";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
@@ -46,12 +50,66 @@ function findWindowAt(windows: DetectedWindow[], pt: Pt): DetectedWindow | null 
   return null;
 }
 
+function rectBetween(a: Pt, b: Pt): Rect {
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(b.x - a.x),
+    height: Math.abs(b.y - a.y),
+  };
+}
+
+/** The point brought inside `rect`, so a stroke never spills out of the shot. */
+function clampToRect(pt: Pt, rect: Rect): Pt {
+  return {
+    x: Math.max(rect.x, Math.min(rect.x + rect.width, pt.x)),
+    y: Math.max(rect.y, Math.min(rect.y + rect.height, pt.y)),
+  };
+}
+
+const TOOLBAR_GAP = 10;
+const SCREEN_MARGIN = 8;
+/** Used until the toolbar has laid itself out once. */
+const TOOLBAR_ESTIMATE = { width: 720, height: 76 };
+
+/**
+ * Where the toolbar goes for a selection: under it, as a screenshot tool does,
+ * so it never covers the pixels being marked up; above it when the bottom of
+ * the screen is in the way, and pinned to the screen edge only when neither
+ * side has room (a selection as tall as the screen).
+ */
+function placeToolbar(
+  selectionView: { x: number; y: number; width: number; height: number },
+  toolbar: { width: number; height: number },
+  screen: { width: number; height: number },
+) {
+  const width = toolbar.width > 0 ? toolbar.width : TOOLBAR_ESTIMATE.width;
+  const height = toolbar.height > 0 ? toolbar.height : TOOLBAR_ESTIMATE.height;
+  const maxLeft = Math.max(SCREEN_MARGIN, screen.width - width - SCREEN_MARGIN);
+  const left = Math.min(Math.max(selectionView.x, SCREEN_MARGIN), maxLeft);
+
+  const below = selectionView.y + selectionView.height + TOOLBAR_GAP;
+  const above = selectionView.y - height - TOOLBAR_GAP;
+  let top: number;
+  if (below + height <= screen.height - SCREEN_MARGIN) {
+    top = below;
+  } else if (above >= SCREEN_MARGIN) {
+    top = above;
+  } else {
+    top = Math.max(SCREEN_MARGIN, screen.height - height - SCREEN_MARGIN);
+  }
+  return { left, top };
+}
+
 function drawOverlay(
   ctx: Ctx2D,
   size: { width: number; height: number },
   session: CaptureSession,
   selection: Rect | null,
+  dragRect: Rect | null,
   hovered: DetectedWindow | null,
+  annotations: Annotation[],
+  draft: Annotation | null,
 ) {
   ctx.fillStyle = "#0B0C0D";
   ctx.fillRect(0, 0, size.width, size.height);
@@ -69,7 +127,7 @@ function drawOverlay(
   ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
   ctx.fillRect(vp.x, vp.y, vp.width, vp.height);
 
-  const activeRect: Rect | null = selection ?? (hovered
+  const activeRect: Rect | null = selection ?? dragRect ?? (hovered
     ? { x: hovered.x, y: hovered.y, width: hovered.width, height: hovered.height }
     : null);
 
@@ -100,14 +158,30 @@ function drawOverlay(
     // Ignore transient decode failure.
   }
 
-  // Highlight frame: mint-blue for auto-detected window, tonal blue for custom drag
-  const isAutoWindow = !selection && Boolean(hovered);
+  // Annotations are kept in the screen image's pixels: put them through the same
+  // viewport transform the picture above went through, and clip them to the shot.
+  if (annotations.length > 0 || draft) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(vx, vy, vw, vh);
+    ctx.clip();
+    ctx.translate(vp.x, vp.y);
+    ctx.scale(vp.scale, vp.scale);
+    for (const annotation of annotations) {
+      drawAnnotation(ctx, annotation, vp.scale);
+    }
+    if (draft) drawAnnotation(ctx, draft, vp.scale);
+    ctx.restore();
+  }
+
+  // Highlight frame: mint-blue for the auto-detected window, tonal blue otherwise
+  const isAutoWindow = !selection && !dragRect && Boolean(hovered);
   const accent = isAutoWindow ? "#81C995" : "#A8C7FA";
   ctx.strokeStyle = accent;
   ctx.lineWidth = 2;
   ctx.strokeRect(vx, vy, vw, vh);
 
-  // Corner handles for custom selection
+  // Corner handles for a selection the user made
   if (!isAutoWindow) {
     const handle = 6;
     ctx.fillStyle = "#FFFFFF";
@@ -147,14 +221,80 @@ function drawOverlay(
   ctx.restore();
 }
 
+type Drag =
+  | {
+      kind: "marquee";
+      start: Pt;
+      /** What was selected before this drag, restored if it turns out to be a click. */
+      previous: { selection: Rect | null; annotations: Annotation[] };
+    }
+  | { kind: "draw" };
+
 export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   const canvasSize = signal({ width: 0, height: 0 });
   const hoveredWindow = signal<DetectedWindow | null>(null);
-  const customRect = signal<Rect | null>(null);
-  const dragging = signal(false);
+  const selection = signal<Rect | null>(null);
+  /** The rectangle being dragged out right now, before it is committed. */
+  const dragRect = signal<Rect | null>(null);
+  const annotations = signal<Annotation[]>([]);
+  const draft = signal<Annotation | null>(null);
+  const toolbarSize = signal({ width: 0, height: 0 });
+  const busy = signal(false);
+  const status = signal("");
+  const canUndo = signal(false);
+  const canRedo = signal(false);
 
-  let dragStart: { viewX: number; viewY: number; imgPt: Pt } | null = null;
+  let drag: Drag | null = null;
+  let dragStartView: { x: number; y: number } | null = null;
   let movedEnough = false;
+  let past: Annotation[][] = [];
+  let future: Annotation[][] = [];
+
+  const syncHistory = () => {
+    canUndo.set(past.length > 0);
+    canRedo.set(future.length > 0);
+  };
+
+  const commit = (next: Annotation[]) => {
+    past.push(annotations());
+    if (past.length > 50) past.shift();
+    future = [];
+    annotations.set(next);
+    syncHistory();
+  };
+
+  const undo = () => {
+    const previous = past.pop();
+    if (!previous) return;
+    future.unshift(annotations());
+    annotations.set(previous);
+    syncHistory();
+  };
+
+  const redo = () => {
+    const next = future.shift();
+    if (!next) return;
+    past.push(annotations());
+    annotations.set(next);
+    syncHistory();
+  };
+
+  const clearAnnotations = () => {
+    if (annotations().length === 0) return;
+    commit([]);
+    status.set("已清空标注");
+  };
+
+  const selectRegion = (rect: Rect) => {
+    selection.set(rect);
+    annotations.set([]);
+    draft.set(null);
+    past = [];
+    future = [];
+    syncHistory();
+    status.set("");
+    hoveredWindow.set(null);
+  };
 
   const toImagePoint = (vx: number, vy: number): Pt => {
     const s = props.session();
@@ -166,22 +306,101 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     };
   };
 
-  const confirmCapture = () => {
-    const rect = customRect();
-    if (rect && rect.width >= 4 && rect.height >= 4) {
-      void finishCapture(rect, "viewer");
-      return;
+  const selectedOrFull = (): Rect => selection() ?? fullScreenRect(props.session());
+
+  const copyShot = async () => {
+    if (busy()) return;
+    const session = props.session();
+    busy.set(true);
+    status.set("正在复制…");
+    try {
+      const shot = await copyCapture(session, selectedOrFull(), annotations());
+      cancelCapture();
+      notify(`已复制 ${shot.width}×${shot.height} 到剪贴板`, "success");
+    } catch (error) {
+      busy.set(false);
+      status.set(error instanceof Error ? error.message : "复制失败");
     }
-    const win = hoveredWindow();
-    if (win) {
-      void finishCapture({ x: win.x, y: win.y, width: win.width, height: win.height }, "viewer");
-      return;
+  };
+
+  const saveShot = async () => {
+    if (busy()) return;
+    const session = props.session();
+    busy.set(true);
+    status.set("正在保存…");
+    try {
+      const shot = await saveCapture(session, selectedOrFull(), annotations());
+      cancelCapture();
+      notify(`已保存 ${shot.path}`, "success");
+    } catch (error) {
+      busy.set(false);
+      status.set(error instanceof Error ? error.message : "保存失败");
     }
-    void finishCapture(null, "viewer");
+  };
+
+  const ocrShot = async () => {
+    if (busy()) return;
+    const session = props.session();
+    busy.set(true);
+    status.set("准备识别选区文字…");
+    try {
+      const { text, lineCount } = await ocrCapture(session, selectedOrFull(), (text) =>
+        status.set(text),
+      );
+      if (text.length === 0) {
+        status.set("选区内未检测到文字");
+        return;
+      }
+      await Clipboard.writeText(text);
+      status.set(`已识别 ${lineCount} 行，文字已复制`);
+    } catch (error) {
+      status.set(error instanceof Error ? error.message : "识别失败");
+    } finally {
+      busy.set(false);
+    }
+  };
+
+  const openAnnotator = () => {
+    if (busy()) return;
+    void finishCapture(selectedOrFull(), "annotate", annotations());
+  };
+
+  const reselect = () => {
+    selection.set(null);
+    annotations.set([]);
+    draft.set(null);
+    past = [];
+    future = [];
+    syncHistory();
+    status.set("");
+    hoveredWindow.set(null);
   };
 
   keymap.bind("escape", () => cancelCapture());
-  keymap.bind("enter", confirmCapture);
+  keymap.bind(
+    "enter",
+    () => {
+      void copyShot();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind(
+    "mod+c",
+    () => {
+      void copyShot();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind(
+    "mod+s",
+    () => {
+      void saveShot();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind("mod+z", undo, { when: "notEditing" });
+  keymap.bind("mod+y", redo, { when: "notEditing" });
+  keymap.bind("mod+shift+z", redo, { when: "notEditing" });
 
   // The overlay opens from the tray hotkey, while another app still owns the
   // keyboard: Windows keeps it there, so the window never hears Enter or Escape
@@ -198,75 +417,159 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   });
 
   const onMouseMove = (event: MouseEvent) => {
-    if (dragging() || customRect()) return;
+    if (drag || selection()) return;
     const pt = toImagePoint(event.position.x, event.position.y);
     hoveredWindow.set(findWindowAt(props.session().windows, pt));
   };
 
   const onTouchStart = (event: { locationX: number; locationY: number }) => {
+    if (busy()) return;
     const pt = toImagePoint(event.locationX, event.locationY);
-    dragStart = { viewX: event.locationX, viewY: event.locationY, imgPt: pt };
+    dragStartView = { x: event.locationX, y: event.locationY };
     movedEnough = false;
-    dragging.set(true);
-    customRect.set(null);
+
+    const current = selection();
+    if (current && pt.x >= current.x && pt.x <= current.x + current.width && pt.y >= current.y && pt.y <= current.y + current.height) {
+      const currentTool = tool();
+      const singlePoint = currentTool === "step" || currentTool === "text";
+      const start = clampToRect(pt, current);
+      draft.set({
+        id: nextId("draft"),
+        tool: currentTool,
+        color: color(),
+        width: strokeWidth(),
+        points: singlePoint ? [start] : [start, start],
+        text: currentTool === "text" ? textDraft() : undefined,
+        step: currentTool === "step" ? stepCounter() : undefined,
+      });
+      drag = { kind: "draw" };
+      return;
+    }
+
+    // Dragging outside the selection starts a new one; a plain click keeps it.
+    drag = {
+      kind: "marquee",
+      start: pt,
+      previous: { selection: current, annotations: annotations() },
+    };
+    selection.set(null);
+    annotations.set([]);
+    draft.set(null);
   };
 
   const onTouchMove = (event: { locationX: number; locationY: number }) => {
-    if (!dragStart) return;
-    const dx = Math.abs(event.locationX - dragStart.viewX);
-    const dy = Math.abs(event.locationY - dragStart.viewY);
-    if (dx > 5 || dy > 5) {
-      movedEnough = true;
+    if (!drag) return;
+    if (dragStartView) {
+      const dx = Math.abs(event.locationX - dragStartView.x);
+      const dy = Math.abs(event.locationY - dragStartView.y);
+      if (dx > 5 || dy > 5) movedEnough = true;
     }
-    if (!movedEnough) return;
     const pt = toImagePoint(event.locationX, event.locationY);
-    customRect.set({
-      x: Math.min(dragStart.imgPt.x, pt.x),
-      y: Math.min(dragStart.imgPt.y, pt.y),
-      width: Math.abs(pt.x - dragStart.imgPt.x),
-      height: Math.abs(pt.y - dragStart.imgPt.y),
-    });
+
+    if (drag.kind === "marquee") {
+      if (!movedEnough) return;
+      dragRect.set(rectBetween(drag.start, pt));
+      return;
+    }
+
+    const current = draft();
+    const rect = selection();
+    if (!current || !rect) return;
+    const point = clampToRect(pt, rect);
+    const singlePoint = current.tool === "step" || current.tool === "text";
+    const freehand = current.tool === "pen" || current.tool === "highlight";
+    const points = freehand
+      ? [...current.points, point]
+      : singlePoint
+        ? [current.points[0]]
+        : [current.points[0], point];
+    draft.set({ ...current, points });
   };
 
   const onTouchEnd = () => {
-    const start = dragStart;
-    dragStart = null;
-    dragging.set(false);
-    if (!start) return;
+    const state = drag;
+    drag = null;
+    dragStartView = null;
+    if (!state) return;
 
-    // Single click without drag -> snap & capture the auto-highlighted desktop window immediately!
-    if (!movedEnough) {
-      const snapped = findWindowAt(props.session().windows, start.imgPt) ?? hoveredWindow();
-      if (snapped) {
-        void finishCapture(
-          { x: snapped.x, y: snapped.y, width: snapped.width, height: snapped.height },
-          "viewer",
-        );
+    if (state.kind === "marquee") {
+      const rect = dragRect();
+      dragRect.set(null);
+      if (!movedEnough) {
+        // A click with no drag: keep the previous selection, or snap the window
+        // under the cursor when there was none.
+        if (!state.previous.selection) {
+          const snapped =
+            findWindowAt(props.session().windows, state.start) ?? hoveredWindow();
+          if (snapped) {
+            selectRegion({
+              x: snapped.x,
+              y: snapped.y,
+              width: snapped.width,
+              height: snapped.height,
+            });
+          }
+        } else {
+          selection.set(state.previous.selection);
+          annotations.set(state.previous.annotations);
+        }
+        return;
       }
+      if (rect && rect.width >= 4 && rect.height >= 4) {
+        selectRegion(rect);
+        return;
+      }
+      // A drag too small to be a selection leaves the previous one as it was.
+      selection.set(state.previous.selection);
+      annotations.set(state.previous.annotations);
       return;
     }
 
-    const rect = customRect();
-    if (!rect || rect.width < 6 || rect.height < 6) {
-      customRect.set(null);
-    }
+    const current = draft();
+    draft.set(null);
+    if (!current) return;
+    const meaningful = movedEnough || current.tool === "step" || current.tool === "text";
+    if (!meaningful) return;
+    commit([...annotations(), current]);
+    if (current.tool === "step") stepCounter.set(stepCounter() + 1);
   };
 
   const onContextMenu = () => {
-    if (customRect()) {
-      customRect.set(null);
-      return;
-    }
     cancelCapture();
+  };
+
+  const toolbarAnchor = () => {
+    const sel = selection();
+    const size = canvasSize();
+    const session = props.session();
+    if (!sel || size.width === 0 || size.height === 0) return { left: 0, top: 0 };
+    const vp = fitViewport(size.width, size.height, session.width, session.height);
+    return placeToolbar(
+      {
+        x: vp.x + sel.x * vp.scale,
+        y: vp.y + sel.y * vp.scale,
+        width: sel.width * vp.scale,
+        height: sel.height * vp.scale,
+      },
+      toolbarSize(),
+      size,
+    );
+  };
+
+  const measureToolbar = (size: { width: number; height: number }) => {
+    const current = toolbarSize();
+    if (Math.abs(current.width - size.width) > 0.5 || Math.abs(current.height - size.height) > 0.5) {
+      toolbarSize.set(size);
+    }
   };
 
   return (
     <View style={{ flex: 1, position: "relative", backgroundColor: "#0B0C0D" }}>
       {/*
-        The pointer handlers live on the capture surface alone: the bars below are
-        its siblings, so pressing 完成截图 (or 取消, or 全屏截取) never bubbles into
-        the surface. Otherwise that press reads as a click on the desktop beneath
-        the bar — it clears the drag rect and captures the window under the button.
+        The pointer handlers live on the capture surface alone: the bars and the
+        toolbar are its siblings, so pressing a button never bubbles into the
+        surface. Otherwise that press reads as a click on the desktop beneath —
+        it clears the drag rect or snaps the window under the button.
       */}
       <View
         style={{ flex: 1, cursor: "crosshair" }}
@@ -283,7 +586,16 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         <Canvas
           style={{ flex: 1 }}
           draw={(ctx, size) =>
-            drawOverlay(ctx, size, props.session(), customRect(), hoveredWindow())
+            drawOverlay(
+              ctx,
+              size,
+              props.session(),
+              selection(),
+              dragRect(),
+              hoveredWindow(),
+              annotations(),
+              draft(),
+            )
           }
         />
       </View>
@@ -316,61 +628,43 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
           }}
         >
           <Text style={{ fontSize: 12, color: "#E3E3E3" }}>
-            单击自动截取高亮窗口 · 拖动自定义区域 · Enter 确认 · 右键/Esc 取消
+            拖动选区或单击窗口 · 工具条跟随选区 · 拖动标注 · Enter 复制 · Esc 取消
           </Text>
-          <Chip label="全屏截取" tone="solid" onPress={() => void finishCapture(null, "viewer")} />
+          <Chip
+            label="全屏"
+            tone="solid"
+            onPress={() =>
+              selectRegion({
+                x: 0,
+                y: 0,
+                width: props.session().width,
+                height: props.session().height,
+              })
+            }
+          />
           <Chip label="取消" tone="danger" onPress={cancelCapture} />
         </View>
       </View>
 
-      {/* Bottom confirmation dock after custom drag finishes */}
-      <If when={Boolean(customRect()) && !dragging()}>
-        <View
-          style={{
-            position: "absolute",
-            left: 16,
-            right: 16,
-            bottom: 36,
-            alignItems: "center",
-            pointerEvents: "box-none",
-          }}
-        >
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingLeft: 12,
-              paddingRight: 10,
-              paddingTop: 6,
-              paddingBottom: 6,
-              borderRadius: 999,
-              borderWidth: 1,
-              borderColor: "rgba(255,255,255,0.14)",
-              backgroundColor: "rgba(24,25,26,0.95)",
-              pointerEvents: "auto",
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: 600, color: "#A8C7FA" }}>
-              {(() => {
-                const r = customRect();
-                return r ? `${Math.round(r.width)} × ${Math.round(r.height)}` : "";
-              })()}
-            </Text>
-            <Chip
-              label="完成截图"
-              tone="primary"
-              onPress={() => void finishCapture(customRect(), "viewer")}
-            />
-            <Chip
-              label="截图并标注"
-              tone="subtle"
-              onPress={() => void finishCapture(customRect(), "annotate")}
-            />
-            <Chip label="重选" tone="solid" onPress={() => customRect.set(null)} />
-            <Chip label="取消" tone="danger" onPress={cancelCapture} />
-          </View>
-        </View>
+      <If when={Boolean(selection()) && !dragRect()}>
+        <CaptureToolbar
+          anchor={toolbarAnchor()}
+          onMeasure={measureToolbar}
+          onOcr={() => void ocrShot()}
+          onCopy={() => void copyShot()}
+          onSave={() => void saveShot()}
+          onAnnotate={openAnnotator}
+          onReselect={reselect}
+          onCancel={cancelCapture}
+          onUndo={undo}
+          onRedo={redo}
+          onClear={clearAnnotations}
+          canUndo={canUndo()}
+          canRedo={canRedo()}
+          hasAnnotations={annotations().length > 0}
+          busy={busy()}
+          status={status()}
+        />
       </If>
     </View>
   );

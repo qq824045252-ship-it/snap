@@ -1,8 +1,12 @@
 //! nshsnap's Rust: unified cross-platform local CJK+Latin OCR (lazy-loaded
 //! PP-OCRv6 via oar-ocr, models compiled in), on-demand screen capture + window
-//! geometry detection (xcap), and native folder picker/scanner (rfd), exported
-//! to `App.tsx` as `nshsnap-native`'s `Ocr`, `Screen`, and `Folder` modules.
+//! geometry detection (xcap), native folder picker/scanner (rfd), and the
+//! clipboard image writer that pastes are made of, exported to `App.tsx` as
+//! `nshsnap-native`'s `Ocr`, `Screen`, `Folder` and `ClipboardImage` modules.
 
+mod clipboard_image;
+
+use clipboard_image::ClipboardImage;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use image::{DynamicImage, ImageFormat};
 use nsh_core::prelude::*;
@@ -19,11 +23,12 @@ fn native(registry: &mut Registry) {
     registry
         .module::<Ocr>()
         .module::<Screen>()
-        .module::<Folder>();
+        .module::<Folder>()
+        .module::<ClipboardImage>();
 }
 
 /// Escapes a string for JSON (UTF-8 in, ASCII-safe out is not required).
-fn json_escape(input: &str) -> String {
+pub(crate) fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 2);
     for ch in input.chars() {
         match ch {

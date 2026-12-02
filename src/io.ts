@@ -3,9 +3,9 @@ import { GlobalShortcut, Window } from "nsh/desktop";
 import * as fs from "fs/promises";
 import * as os from "os";
 import type { CanvasProps } from "nsh";
-import { Folder, Ocr, Screen } from "nshsnap-native";
+import { ClipboardImage, Folder, Ocr, Screen } from "nshsnap-native";
 import { paintScene } from "./draw";
-import type { DetectedWindow, GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
+import type { Annotation, DetectedWindow, GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
 import {
   activeItem,
   addImages,
@@ -27,7 +27,7 @@ type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 const IMAGE_FILTER = { name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] };
 const PINNED_FOLDERS_KEY = "nshsnap.pinnedFolders.v1";
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunk = 0x2000;
   for (let index = 0; index < bytes.length; index += chunk) {
@@ -50,7 +50,7 @@ async function canvasToBytes(
 }
 
 /** Clamp a region rect to valid image pixel bounds. */
-function clampRect(rect: Rect, width: number, height: number): Rect {
+export function clampRect(rect: Rect, width: number, height: number): Rect {
   const x = Math.max(0, Math.min(width - 1, Math.floor(rect.x)));
   const y = Math.max(0, Math.min(height - 1, Math.floor(rect.y)));
   const right = Math.max(x + 1, Math.min(width, Math.ceil(rect.x + rect.width)));
@@ -84,12 +84,14 @@ function ocrScale(width: number, height: number): number {
  * `scale` maps recognised pixels back: `imageX = (ocrX - pad) / scale + area.x`.
  */
 async function renderRegion(
-  item: GalleryItem,
+  src: GalleryItem["src"],
+  width: number,
+  height: number,
   roi: Rect | null,
 ): Promise<{ bytes: Uint8Array; effectiveRoi: Rect | null; scale: number; pad: number }> {
   const area = roi
-    ? clampRect(roi, item.width, item.height)
-    : { x: 0, y: 0, width: item.width, height: item.height };
+    ? clampRect(roi, width, height)
+    : { x: 0, y: 0, width, height };
   const scale = ocrScale(area.width, area.height);
   // A small margin keeps text that touches the crop edge from being clipped away.
   const pad = Math.max(6, Math.round(8 * scale));
@@ -101,7 +103,7 @@ async function renderRegion(
     ctx.fillStyle = "#131314";
     ctx.fillRect(0, 0, outWidth, outHeight);
     ctx.drawImage(
-      item.src,
+      src,
       area.x,
       area.y,
       area.width,
@@ -113,6 +115,38 @@ async function renderRegion(
     );
   });
   return { bytes, effectiveRoi: roi ? area : null, scale, pad };
+}
+
+/**
+ * Recognised lines of one picture region, in the picture's own pixels, with the
+ * crop offset and the OCR upscale already undone. `onStage` hears progress.
+ */
+export async function recognizeImageRegion(
+  src: GalleryItem["src"],
+  width: number,
+  height: number,
+  roi: Rect | null,
+  onStage?: (statusText: string, progress: number) => void,
+): Promise<{ lines: OcrLine[]; roi: Rect | null }> {
+  onStage?.("准备本地 OCR…", 0.1);
+  const { bytes, effectiveRoi, scale, pad } = await renderRegion(src, width, height, roi);
+  onStage?.("本地识别中…", 0.5);
+  const raw = await Ocr.recognize(bytesToBase64(bytes));
+  const result = JSON.parse(raw) as
+    | { ok: true; lines: OcrLine[] }
+    | { ok: false; error: string };
+  if (!result.ok) throw new Error(result.error);
+  const offsetX = effectiveRoi ? effectiveRoi.x : 0;
+  const offsetY = effectiveRoi ? effectiveRoi.y : 0;
+  // Recognised coordinates are in the upscaled, padded image: undo both.
+  const lines = result.lines.map((line) => ({
+    ...line,
+    x: (line.x - pad) / scale + offsetX,
+    y: (line.y - pad) / scale + offsetY,
+    width: line.width / scale,
+    height: line.height / scale,
+  }));
+  return { lines, roi: effectiveRoi };
 }
 
 /** The composited image with its annotations and rotation applied, as PNG bytes. */
@@ -389,8 +423,30 @@ export async function registerCaptureShortcut(): Promise<string> {
   return captureShortcutRegistered;
 }
 
-/** Crops the chosen screen region (custom drag, auto-snapped window, or full screen) and adds it to 截图. */
-export async function finishCapture(rect: Rect | null, targetView: "viewer" | "annotate" = "viewer") {
+/** A `shot_HHMMSS.png` name for a capture, as the gallery shows it. */
+function captureName(): string {
+  return `shot_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
+}
+
+/** Moves annotations drawn on the desktop image into a crop's own pixels. */
+function shiftAnnotations(annotations: Annotation[], dx: number, dy: number): Annotation[] {
+  if (dx === 0 && dy === 0) return annotations;
+  return annotations.map((annotation) => ({
+    ...annotation,
+    points: annotation.points.map((point) => ({ x: point.x + dx, y: point.y + dy })),
+  }));
+}
+
+/**
+ * Crops the chosen screen region (custom drag, auto-snapped window, or full
+ * screen) together with `annotations` drawn over it, adds it to 截图 and opens
+ * it in `targetView`.
+ */
+export async function finishCapture(
+  rect: Rect | null,
+  targetView: "viewer" | "annotate" = "viewer",
+  annotations: Annotation[] = [],
+) {
   const session = captureSession();
   if (!session) return;
   captureSession.set(null);
@@ -399,6 +455,7 @@ export async function finishCapture(rect: Rect | null, targetView: "viewer" | "a
     let finalDataUrl = session.dataUrl;
     let finalW = session.width;
     let finalH = session.height;
+    let finalAnnotations = annotations;
 
     if (rect) {
       const clamped = clampRect(rect, session.width, session.height);
@@ -424,17 +481,19 @@ export async function finishCapture(rect: Rect | null, targetView: "viewer" | "a
         finalDataUrl = `data:image/png;base64,${bytesToBase64(bytes)}`;
         finalW = clamped.width;
         finalH = clamped.height;
+        finalAnnotations = shiftAnnotations(annotations, -clamped.x, -clamped.y);
       }
     }
 
     // A capture opens at its own pixels, not shrunk to the viewport.
     addImages([
       {
-        name: `shot_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`,
+        name: captureName(),
         src: finalDataUrl,
         width: finalW,
         height: finalH,
         source: "capture",
+        annotations: finalAnnotations,
       },
     ], true, "actual");
     if (galleryFilter() === "images" || galleryFilter() === "folders") {
@@ -455,32 +514,77 @@ export async function finishCapture(rect: Rect | null, targetView: "viewer" | "a
   }
 }
 
+/**
+ * Keeps a shot the capture overlay copied or saved in 截图, without pulling the
+ * main window over what the user is doing: the gallery is the app's history.
+ */
+export function rememberCapture(dataUrl: string, width: number, height: number) {
+  addImages(
+    [{ name: captureName(), src: dataUrl, width, height, source: "capture" }],
+    false,
+    "actual",
+  );
+  if (galleryFilter() === "images" || galleryFilter() === "folders") {
+    galleryFilter.set("capture");
+  }
+}
+
+/**
+ * Puts a PNG data URL on the system clipboard so the apps people paste into
+ * (WeChat, QQ, Office, Paint) accept it. The platform's own `writeImage` only
+ * sets the registered "PNG" format on Windows, which those apps ignore, so the
+ * native writer sets the bitmap formats too; the platform write stays the
+ * fallback for a build without it.
+ */
+export async function copyPngToClipboard(dataUrl: string): Promise<{ ok: boolean; error?: string }> {
+  let nativeError: string | undefined;
+  try {
+    const raw = await ClipboardImage.write(dataUrl);
+    const result = JSON.parse(raw) as { ok: boolean; error?: string };
+    if (result.ok) return { ok: true };
+    nativeError = result.error;
+  } catch (error) {
+    nativeError = error instanceof Error ? error.message : "原生剪贴板写入失败";
+  }
+  try {
+    await Clipboard.writeImage(dataUrl);
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : (nativeError ?? "复制失败"),
+    };
+  }
+}
+
+/** Writes one PNG data URL into `~/Pictures/nshsnap` and resolves with its path. */
+export async function savePngDataUrl(dataUrl: string, base = "capture"): Promise<string> {
+  const payload = dataUrl.split("base64,")[1] ?? "";
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  const directory = exportDirectory();
+  await fs.mkdir(directory, { recursive: true });
+  const path = `${directory}/${base}_nshsnap_${stamp()}.png`;
+  await fs.writeFile(path, bytes);
+  return path;
+}
+
 /** Runs the bundled offline OCR over the whole image or `roi`, and copies recognized text straight to clipboard. */
 export async function runOcr(item: GalleryItem, roi: Rect | null) {
   const id = item.id;
   setOcr(id, { status: "loading", progress: 0.1, statusText: "准备本地 OCR…", text: "", lines: [], roi });
   try {
-    const { bytes, effectiveRoi, scale, pad } = await renderRegion(item, roi);
-    setOcr(id, { status: "loading", progress: 0.5, statusText: "本地识别中…", text: "", lines: [], roi: effectiveRoi });
-    const raw = await Ocr.recognize(bytesToBase64(bytes));
-    const result = JSON.parse(raw) as
-      | { ok: true; lines: OcrLine[] }
-      | { ok: false; error: string };
-    if (!result.ok) {
-      setOcr(id, { status: "error", progress: 0, statusText: "", text: "", lines: [], roi: effectiveRoi, error: result.error });
-      notify(`OCR 失败：${result.error}`, "error");
-      return;
-    }
-    const offsetX = effectiveRoi ? effectiveRoi.x : 0;
-    const offsetY = effectiveRoi ? effectiveRoi.y : 0;
-    // Recognised coordinates are in the upscaled, padded image: undo both.
-    const lines = result.lines.map((line) => ({
-      ...line,
-      x: (line.x - pad) / scale + offsetX,
-      y: (line.y - pad) / scale + offsetY,
-      width: line.width / scale,
-      height: line.height / scale,
-    }));
+    const { lines, roi: effectiveRoi } = await recognizeImageRegion(
+      item.src,
+      item.width,
+      item.height,
+      roi,
+      (statusText, progress) =>
+        setOcr(id, { status: "loading", progress, statusText, text: "", lines: [], roi }),
+    );
     const text = lines.map((line) => line.text).join("\n").trim();
 
     if (text.length > 0) {
@@ -554,8 +658,8 @@ export async function copyImage() {
   if (!item) return;
   try {
     const bytes = await renderComposed(item);
-    await Clipboard.writeImage(`data:image/png;base64,${bytesToBase64(bytes)}`);
-    notify("已复制图像到剪贴板", "success");
+    const result = await copyPngToClipboard(`data:image/png;base64,${bytesToBase64(bytes)}`);
+    notify(result.ok ? "已复制图像到剪贴板" : `复制失败：${result.error ?? ""}`, result.ok ? "success" : "error");
   } catch (error) {
     notify(error instanceof Error ? error.message : "复制失败", "error");
   }

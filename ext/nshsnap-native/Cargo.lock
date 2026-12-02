@@ -2605,6 +2605,7 @@ dependencies = [
  "nsh-core",
  "oar-ocr",
  "rfd",
+ "windows",
  "xcap",
 ]
 

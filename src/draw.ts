@@ -61,7 +61,8 @@ function strokeColour(ctx: Ctx2D, annotation: Annotation) {
   ctx.fillStyle = annotation.color;
 }
 
-function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
+/** Draws one annotation in image pixels, with `zoom` the image-to-screen scale. */
+export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
   const pts = a.points;
   if (pts.length === 0) return;
   const lw = Math.max(0.75, a.width / zoom);

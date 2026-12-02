@@ -73,6 +73,8 @@ export interface ImportedImage {
   height: number;
   source?: Source;
   folderPath?: string;
+  /** Annotations that already belong to the picture (a capture taken with some). */
+  annotations?: Annotation[];
 }
 
 export interface ImportedFolder {

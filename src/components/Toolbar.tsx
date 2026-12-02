@@ -27,7 +27,7 @@ import {
 } from "../state";
 import { Chip } from "./Chip";
 
-const TOOLS: { id: Tool; label: string }[] = [
+export const TOOLS: { id: Tool; label: string }[] = [
   { id: "arrow", label: "箭头" },
   { id: "rect", label: "矩形" },
   { id: "ellipse", label: "椭圆" },
@@ -37,9 +37,9 @@ const TOOLS: { id: Tool; label: string }[] = [
   { id: "text", label: "文字" },
 ];
 
-const COLOURS = ["#F28B82", "#FDD663", "#81C995", "#A8C7FA", "#C58AF9", "#FFFFFF"];
+export const COLOURS = ["#F28B82", "#FDD663", "#81C995", "#A8C7FA", "#C58AF9", "#FFFFFF"];
 
-function Divider() {
+export function Divider() {
   return (
     <View
       style={{
@@ -53,7 +53,7 @@ function Divider() {
   );
 }
 
-function Swatch(props: { value: string }) {
+export function Swatch(props: { value: string }) {
   const selected = () => color().toLowerCase() === props.value.toLowerCase();
   return (
     <View
