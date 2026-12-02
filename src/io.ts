@@ -42,39 +42,63 @@ function clampRect(rect: Rect, width: number, height: number): Rect {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-/** The clean image (or one clamped region of it) without annotations, as PNG bytes for OCR. */
-async function renderRegion(item: GalleryItem, roi: Rect | null): Promise<{ bytes: Uint8Array; effectiveRoi: Rect | null }> {
-  if (!roi) {
-    const bytes = await canvasToBytes(item.width, item.height, (ctx, size) =>
-      paintScene(ctx, size, {
-        item: { ...item, rotation: 0 },
-        zoom: 1,
-        pan: { x: 0, y: 0 },
-        annotations: [],
-        draft: null,
-        region: null,
-        ocrLines: [],
-      }),
-    );
-    return { bytes, effectiveRoi: null };
+/**
+ * Windows OCR reads reliably from roughly 24px glyph height and struggles on small
+ * crops, so a selection is upscaled before recognition instead of being sent at its
+ * native size. A full screenshot is already large enough and stays at 1x; any crop
+ * gets at least 2x, and a short one (a single line, a small label) up to 4x. The
+ * scale is capped so the result never exceeds the engine's accepted dimensions.
+ */
+const OCR_MIN_SIDE = 96;
+const OCR_MAX_SIDE = 4096;
+
+function ocrScale(width: number, height: number): number {
+  const shortSide = Math.min(width, height);
+  const longSide = Math.max(width, height);
+  let scale = 2;
+  if (shortSide < OCR_MIN_SIDE) {
+    scale = Math.max(2, Math.min(4, OCR_MIN_SIDE / Math.max(1, shortSide)));
   }
-  const clamped = clampRect(roi, item.width, item.height);
-  const bytes = await canvasToBytes(clamped.width, clamped.height, (ctx) => {
+  if (shortSide >= 900 && longSide >= 1600) scale = 1;
+  return Math.max(1, Math.min(4, scale, OCR_MAX_SIDE / Math.max(1, longSide)));
+}
+
+/**
+ * The clean image (or one clamped region of it) without annotations, upscaled for OCR.
+ * `scale` maps recognised pixels back: `imageX = (ocrX - pad) / scale + area.x`.
+ */
+async function renderRegion(
+  item: GalleryItem,
+  roi: Rect | null,
+): Promise<{ bytes: Uint8Array; effectiveRoi: Rect | null; scale: number; pad: number }> {
+  const area = roi
+    ? clampRect(roi, item.width, item.height)
+    : { x: 0, y: 0, width: item.width, height: item.height };
+  const scale = ocrScale(area.width, area.height);
+  // A small margin keeps text that touches the crop edge from being clipped away.
+  const pad = Math.max(6, Math.round(8 * scale));
+  const contentWidth = Math.max(1, Math.round(area.width * scale));
+  const contentHeight = Math.max(1, Math.round(area.height * scale));
+  const outWidth = Math.min(OCR_MAX_SIDE, contentWidth + pad * 2);
+  const outHeight = Math.min(OCR_MAX_SIDE, contentHeight + pad * 2);
+  const bytes = await canvasToBytes(outWidth, outHeight, (ctx) => {
     ctx.fillStyle = "#131314";
-    ctx.fillRect(0, 0, clamped.width, clamped.height);
+    ctx.fillRect(0, 0, outWidth, outHeight);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(
       item.src,
-      clamped.x,
-      clamped.y,
-      clamped.width,
-      clamped.height,
-      0,
-      0,
-      clamped.width,
-      clamped.height,
+      area.x,
+      area.y,
+      area.width,
+      area.height,
+      pad,
+      pad,
+      contentWidth,
+      contentHeight,
     );
   });
-  return { bytes, effectiveRoi: clamped };
+  return { bytes, effectiveRoi: roi ? area : null, scale, pad };
 }
 
 /** The composited image with its annotations and rotation applied, as PNG bytes. */
@@ -158,7 +182,7 @@ export async function runOcr(item: GalleryItem, roi: Rect | null) {
   const id = item.id;
   setOcr(id, { status: "loading", progress: 0.1, statusText: "准备本地 OCR…", text: "", lines: [], roi });
   try {
-    const { bytes, effectiveRoi } = await renderRegion(item, roi);
+    const { bytes, effectiveRoi, scale, pad } = await renderRegion(item, roi);
     setOcr(id, { status: "loading", progress: 0.5, statusText: "本地识别中…", text: "", lines: [], roi: effectiveRoi });
     const raw = await Ocr.recognize(bytesToBase64(bytes));
     const result = JSON.parse(raw) as
@@ -171,10 +195,13 @@ export async function runOcr(item: GalleryItem, roi: Rect | null) {
     }
     const offsetX = effectiveRoi ? effectiveRoi.x : 0;
     const offsetY = effectiveRoi ? effectiveRoi.y : 0;
+    // Recognised coordinates are in the upscaled, padded image: undo both.
     const lines = result.lines.map((line) => ({
       ...line,
-      x: line.x + offsetX,
-      y: line.y + offsetY,
+      x: (line.x - pad) / scale + offsetX,
+      y: (line.y - pad) / scale + offsetY,
+      width: line.width / scale,
+      height: line.height / scale,
     }));
     const text = lines.map((line) => line.text).join("\n").trim();
 
