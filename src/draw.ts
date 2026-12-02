@@ -1,4 +1,5 @@
 import type { CanvasProps } from "nsh";
+import { mipFor, mipLevelFor, mipVersion } from "./mips";
 import type { Annotation, GalleryItem, OcrLine, Pt, Rect } from "./types";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
@@ -186,7 +187,18 @@ export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
   ctx.translate(-item.width / 2, -item.height / 2);
 
   try {
-    ctx.drawImage(item.src, 0, 0, item.width, item.height);
+    // Draw from the pyramid level nearest the on-screen scale: the canvas
+    // minifies with a bilinear filter and no mipmaps, so a 2560-wide capture
+    // shown at 45% loses its text otherwise. `mipVersion` is read so the canvas
+    // repaints once a level is ready.
+    const level = mipLevelFor(scene.zoom);
+    mipVersion();
+    const mip = mipFor(item, level);
+    if (mip) {
+      ctx.drawImage(mip.url, 0, 0, item.width / mip.scale, item.height / mip.scale);
+    } else {
+      ctx.drawImage(item.src, 0, 0, item.width, item.height);
+    }
   } catch {
     ctx.fillStyle = "#282A2C";
     ctx.fillRect(0, 0, item.width, item.height);
