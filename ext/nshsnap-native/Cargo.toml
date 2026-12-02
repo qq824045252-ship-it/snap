@@ -13,4 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 base64 = "0.22"
 xcap = "0.9"
 rfd = "0.15"
-oar-ocr = { version = "0.11", features = ["auto-download"] }
+# No `auto-download`: the PP-OCRv6 Small models and the character dictionary are
+# embedded from ./models with `include_bytes!`/`include_str!`, so recognising
+# never reaches the network and never reads a model file at runtime.
+oar-ocr = { version = "0.11" }

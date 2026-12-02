@@ -10,7 +10,12 @@ cd native
 nsh run --target windows     # 或直接 nsh run（本机默认后端）
 ```
 
-首次运行会编译 Rust 扩展和 Windows 开发宿主，约 5–9 分钟；之后增量 1–6 秒。构建走本机的 cargo（huacnlee/cargo，`nsh` 文档推荐的那个）。
+首次运行会编译 Rust 扩展和 Windows 开发宿主，约 5–9 分钟（内嵌了 31 MB 模型，首次编译会再慢一些）；之后增量 1–6 秒。构建走本机的 cargo（huacnlee/cargo，`nsh` 文档推荐的那个）。
+
+> [!NOTE]
+> **构建期**要联网一次：`ort` 会下载 ONNX Runtime 的二进制（本机落在
+> `%LOCALAPPDATA%\ort.pyke.io\dfbin\`，`onnxruntime.lib` 随后静态链进 exe）。
+> 这一步做完之后，模型、字表、ONNX Runtime 全在二进制里，**运行期不需要网络，也不需要额外的 DLL**。
 
 > [!WARNING]
 > 本机现状：`nsh run --target windows` 的宿主编译会挂在 `nsh-engine`，报 6 个 `can't find crate`（`nsh_core`、`nsh_js`、`windows`、`ureq`、`oxc_sourcemap`、`nsh_package`）。
@@ -31,17 +36,45 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `src/draw.ts` | 一个绘制函数同时服务屏幕与导出：图片、标注、草稿、OCR 高亮、选区 |
 | `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、剪贴板 |
 | `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`Chip` |
-| `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize` 与 `Screen.capture`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
-| `ext/nshsnap-native/models/` | ocrs 的两个 `.rten` 模型，`include_bytes!` 编进二进制，运行时不联网 |
+| `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize`、`Screen.capture` 与 `Folder.*`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
+| `ext/nshsnap-native/models/` | PP-OCRv6 Small 的两个 `.onnx`（det 9.88 MB、rec 21.2 MB）与 `ppocrv6_dict.txt`，`include_bytes!` / `include_str!` 编进二进制；来源、校验值与许可见 [`models/NOTICE.md`](ext/nshsnap-native/models/NOTICE.md) |
 
 ## 功能
 
 - 看图：适应窗口、1:1、滚轮缩放（以指针为锚点）、拖动平移、90° 旋转、图库切换。
 - 标注：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字，六种颜色，线宽可调，撤销 / 重做 / 清空。
   标注按图片像素坐标存，缩放旋转不改数据，导出时按原图分辨率重绘。
-- 纯本地 OCR：`ocrs` + `rten`，模型编进二进制；支持整图或框选区域（`框选 OCR` → 拖框即识别）。
+- 纯本地 OCR：`oar-ocr` + PP-OCRv6 Small（ONNX Runtime，静态链进 exe），模型和字表都编进二进制；
+  支持整图或框选区域（`框选 OCR` → 拖框即识别），识别结果直接进剪贴板。
 - 截屏：`xcap` 抓主显示器，加入图库后可直接框选 OCR。
 - 导出：PNG 写入 `~/Pictures/nshsnap/`，OCR 文本写入同名 `.txt`，图像或文字可进剪贴板。
+
+## OCR 模型怎么进来
+
+`ext/nshsnap-native/src/lib.rs` 里三行 `include_bytes!` / `include_str!` 把模型打成静态字节：
+
+```rust
+static PP_OCRV6_SMALL_DET: &[u8] = include_bytes!("../models/pp-ocrv6_small_det.onnx");
+static PP_OCRV6_SMALL_REC: &[u8] = include_bytes!("../models/pp-ocrv6_small_rec.onnx");
+static PP_OCRV6_DICT: &str = include_str!("../models/ppocrv6_dict.txt");
+```
+
+引擎由 `OAROCRBuilder::new(det, rec, "")` + `character_dict_content(DICT)` 构出来，模型源是
+`oar-ocr` 的 `ModelSource::Memory`，所以既不开文件也不联网。两个配套约定：
+
+- `Cargo.toml` 里 `oar-ocr` **不能**带 `auto-download` 特性——那个特性会按文件名从 ModelScope 拉模型，
+  而且会让 `OAROCRBuilder::pp_ocrv6()` 把模型名当路径解析。
+- 官方检测阈值（`score_threshold` 0.2 / `box_threshold` 0.45 / `unclip_ratio` 1.4 / `max_candidates` 3000）
+  写在 `pp_ocrv6_small_detection()` 里：`OAROCRBuilder` 那个预设函数是 `pub(crate)`，拿不到，只能手抄。
+
+代价是二进制变大：Small 一共约 31 MB（release 增量同量级）。换 Tiny 的步骤见 `models/NOTICE.md`。
+
+内嵌这一步本身有测试兜底（`ext/nshsnap-native/src/lib.rs` 末尾的 `tests::embedded_models_run_offline`）：
+它不碰网络也不读磁盘上的模型，只构造引擎跑一次推理。
+
+```bash
+cd native/ext/nshsnap-native && cargo test --offline --lib
+```
 
 ## nsh.json 里的能力声明
 
@@ -66,12 +99,19 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 已验证（Windows，1280×840 窗口，`nsh check` 通过）：
 
 - 窗口打开，图库两张示例图，选中即适应窗口（68%）。
-- 整图 OCR 跑通，`ocrs` 返回结果，状态显示「识别 N 行」。
 - 保存 PNG 落盘成功：`~/Pictures/nshsnap/studio_desk_nshsnap_20261201-154927.png`，PNG 头合法、尺寸 1376×768 与原图一致。
 - `nsh test`：测试文件已改写为本应用的断言，但完整跑通尚未确认（见根目录 `RUN_NOTES.md`）。
 
+> [!NOTE]
+> 更早的记录里有一条「整图 OCR 跑通，`ocrs` 返回结果」，那是旧实现（`ocrs` + `.rten`）的结论。
+> OCR 已换成内嵌的 PP-OCRv6，那条不再适用，见下面的「未验证」。
+
 未验证 / 已知欠缺：
 
+- OCR 在真实窗口里：内嵌 PP-OCRv6 的引擎已验证到「离线跑出正确文字」——`cargo test --offline --lib`
+  通过，把 `generated/chinese-ocr-test.png` 喂给同一套 `recognize_inner` 得到
+  `中文OCR测试：你好，世界！` 与 `项目 Alpha 2026 验收` 两行，坐标合理；但还没在真实窗口里跑过
+  整图 / 框选识别，`nsh run` 仍被文首那个宿主编译问题挡着。
 - 「标注」模式切换在真实窗口里点了没反应（headless 测试未跑完），标注工具、撤销重做只在代码层面完成。
 - 框选 OCR 的拖框交互、截屏按钮、剪贴板读写、文字标注的输入框都没在真实窗口里走过一遍。
 - `nsh run --target web` 在本机不可用：wasm 目标需要 clang，本机没装。

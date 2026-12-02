@@ -1,12 +1,14 @@
 //! nshsnap's Rust: unified cross-platform local CJK+Latin OCR (lazy-loaded
-//! PP-OCRv6 via oar-ocr), on-demand screen capture (xcap), and native folder
-//! picker/scanner (rfd), exported to `App.tsx` as `nshsnap-native`'s `Ocr`,
-//! `Screen`, and `Folder` modules.
+//! PP-OCRv6 via oar-ocr, models compiled in), on-demand screen capture (xcap),
+//! and native folder picker/scanner (rfd), exported to `App.tsx` as
+//! `nshsnap-native`'s `Ocr`, `Screen`, and `Folder` modules.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use image::{DynamicImage, ImageFormat};
 use nsh_core::prelude::*;
-use oar_ocr::prelude::{OAROCR, OAROCRBuilder, PpOcrV6Size};
+use oar_ocr::core::ModelSource;
+use oar_ocr::domain::TextDetectionConfig;
+use oar_ocr::prelude::{OAROCR, OAROCRBuilder};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -71,11 +73,28 @@ impl Ocr {
     pub async fn recognize(png_base64: String) -> String {
         match recognize_inner(&png_base64) {
             Ok(lines) => format!("{{\"ok\":true,\"lines\":[{lines}]}}"),
-            Err(message) => format!(
-                "{{\"ok\":false,\"error\":\"{}\"}}",
-                json_escape(&message)
-            ),
+            Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
         }
+    }
+}
+
+/// PP-OCRv6 Small's two ONNX models and its character dictionary, compiled into
+/// the binary. Nothing is fetched and no model file is opened at runtime.
+static PP_OCRV6_SMALL_DET: &[u8] = include_bytes!("../models/pp-ocrv6_small_det.onnx");
+static PP_OCRV6_SMALL_REC: &[u8] = include_bytes!("../models/pp-ocrv6_small_rec.onnx");
+static PP_OCRV6_DICT: &str = include_str!("../models/ppocrv6_dict.txt");
+
+/// The official PP-OCRv6 detection defaults (`DBPostProcess`: `thresh` 0.2,
+/// `box_thresh` 0.45, `unclip_ratio` 1.4, `max_candidates` 3000).
+/// `OAROCRBuilder::pp_ocrv6` would set these, but it resolves model names as
+/// paths through the auto-download registry, which this crate leaves off.
+fn pp_ocrv6_small_detection() -> TextDetectionConfig {
+    TextDetectionConfig {
+        score_threshold: 0.2,
+        box_threshold: 0.45,
+        unclip_ratio: 1.4,
+        max_candidates: 3000,
+        ..TextDetectionConfig::default()
     }
 }
 
@@ -83,9 +102,16 @@ fn oar_engine() -> Result<&'static OAROCR, String> {
     static ENGINE: OnceLock<Result<OAROCR, String>> = OnceLock::new();
     ENGINE
         .get_or_init(|| {
-            OAROCRBuilder::pp_ocrv6(PpOcrV6Size::Small)
-                .build()
-                .map_err(|e| e.to_string())
+            // An empty dictionary path is fine: `character_dict_content` wins.
+            OAROCRBuilder::new(
+                ModelSource::from(PP_OCRV6_SMALL_DET),
+                ModelSource::from(PP_OCRV6_SMALL_REC),
+                "",
+            )
+            .character_dict_content(PP_OCRV6_DICT)
+            .text_detection_config(pp_ocrv6_small_detection())
+            .build()
+            .map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -160,7 +186,11 @@ fn capture_inner() -> Result<(String, u32, u32), String> {
     let primary = monitors
         .into_iter()
         .find(|monitor| monitor.is_primary().unwrap_or(false))
-        .or_else(|| xcap::Monitor::all().ok().and_then(|all| all.into_iter().next()))
+        .or_else(|| {
+            xcap::Monitor::all()
+                .ok()
+                .and_then(|all| all.into_iter().next())
+        })
         .ok_or_else(|| "no display found".to_owned())?;
     let frame = primary.capture_image().map_err(|e| e.to_string())?;
     let (width, height) = frame.dimensions();
@@ -264,4 +294,25 @@ fn read_image_inner(file_path: &str) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let encoded = BASE64.encode(bytes);
     Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The models and the dictionary are compiled in: the engine must build and
+    /// run one inference with neither the network nor a model file on disk.
+    #[test]
+    fn embedded_models_run_offline() {
+        let blank = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            320,
+            96,
+            image::Rgb([255, 255, 255]),
+        ));
+        let mut png = Cursor::new(Vec::new());
+        blank.write_to(&mut png, ImageFormat::Png).unwrap();
+        let url = format!("data:image/png;base64,{}", BASE64.encode(png.into_inner()));
+        let lines = recognize_inner(&url).expect("embedded PP-OCRv6 runs");
+        assert!(!lines.contains("\"text\":\"\""), "{lines}");
+    }
 }
