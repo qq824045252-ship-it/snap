@@ -1,4 +1,4 @@
-import { Canvas, Text, View, signal } from "nsh";
+import { Canvas, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import type { Tool } from "../types";
 import { stepCounter, strokeWidth, textDraft, tool } from "../state";
@@ -45,12 +45,12 @@ const TOOL_BUTTONS: { id: Tool; icon: IconName; label: string }[] = [
 const ROW = {
   flexDirection: "row" as const,
   alignItems: "center" as const,
-  gap: 3,
-  paddingLeft: 7,
-  paddingRight: 7,
-  paddingTop: 4,
-  paddingBottom: 4,
-  borderRadius: 12,
+  gap: 4,
+  paddingLeft: 8,
+  paddingRight: 8,
+  paddingTop: 5,
+  paddingBottom: 5,
+  borderRadius: 14,
   borderWidth: 1,
   borderColor: "rgba(255,255,255,0.12)",
   backgroundColor: "rgba(24,25,26,0.96)",
@@ -61,6 +61,10 @@ const ROW = {
  * A toolbar button drawn as a glyph instead of a label: the icon is painted by
  * the app itself (see `icons.ts`), so it takes the ink its state needs — dark on
  * the active pill, muted when disabled — and no image set has to exist.
+ *
+ * Nothing here changes the toolbar's size on hover: the toolbar is measured to
+ * decide whether it fits under the selection, and a hover-only label would make
+ * it jump between below and above as it grew and shrank.
  */
 function IconButton(props: {
   icon: IconName;
@@ -69,7 +73,6 @@ function IconButton(props: {
   disabled?: boolean;
   tone?: "default" | "danger" | "primary";
   onPress: () => void;
-  onHint?: (label: string | null) => void;
 }) {
   const filled = () => Boolean(props.active) || props.tone === "primary";
   const ink = () => {
@@ -85,12 +88,10 @@ function IconButton(props: {
       onPress={() => {
         if (!props.disabled) props.onPress();
       }}
-      onMouseEnter={() => props.onHint?.(props.label)}
-      onMouseLeave={() => props.onHint?.(null)}
       style={{
-        width: 30,
-        height: 28,
-        borderRadius: 8,
+        width: 40,
+        height: 36,
+        borderRadius: 9,
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: filled() ? "#A8C7FA" : "transparent",
@@ -107,7 +108,7 @@ function IconButton(props: {
       activeStyle={{ opacity: props.disabled ? 0.4 : 0.75 }}
     >
       <Canvas
-        style={{ width: 18, height: 18 }}
+        style={{ width: 24, height: 24 }}
         draw={(ctx, size) => paintIcon(ctx, size, props.icon, ink())}
       />
     </View>
@@ -120,10 +121,6 @@ function IconButton(props: {
  * and stroke width of the active tool on the row beneath it.
  */
 export function CaptureToolbar(props: CaptureToolbarProps) {
-  const hint = signal("");
-
-  const hintLabel = (label: string | null) => hint.set(label ?? "");
-
   return (
     <View
       style={{
@@ -132,8 +129,8 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         top: props.anchor.top,
         flexDirection: "column",
         alignItems: "flex-start",
-        gap: 5,
-        maxWidth: 1040,
+        gap: 6,
+        maxWidth: 1100,
         pointerEvents: "box-none",
       }}
       onLayout={(event) =>
@@ -143,19 +140,19 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         })
       }
     >
-      <If when={Boolean(props.status || hint())}>
+      <If when={Boolean(props.status)}>
         <View
           style={{
-            paddingLeft: 10,
-            paddingRight: 10,
-            paddingTop: 4,
-            paddingBottom: 4,
+            paddingLeft: 12,
+            paddingRight: 12,
+            paddingTop: 5,
+            paddingBottom: 5,
             borderRadius: 999,
             backgroundColor: "rgba(24,25,26,0.95)",
             pointerEvents: "none",
           }}
         >
-          <Text style={{ fontSize: 11, color: "#A8C7FA" }}>{props.status || hint()}</Text>
+          <Text style={{ fontSize: 12, color: "#A8C7FA" }}>{props.status}</Text>
         </View>
       </If>
 
@@ -168,7 +165,6 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
               label={entry().label}
               active={tool() === entry().id}
               onPress={() => tool.set(entry().id)}
-              onHint={hintLabel}
             />
           )}
         </Each>
@@ -180,14 +176,12 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           label="撤销"
           disabled={!props.canUndo}
           onPress={props.onUndo}
-          onHint={hintLabel}
         />
         <IconButton
           icon="redo"
           label="重做"
           disabled={!props.canRedo}
           onPress={props.onRedo}
-          onHint={hintLabel}
         />
         <IconButton
           icon="trash"
@@ -195,7 +189,6 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           tone="danger"
           disabled={!props.hasAnnotations}
           onPress={props.onClear}
-          onHint={hintLabel}
         />
 
         <Divider />
@@ -205,7 +198,6 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           label="框选 OCR"
           disabled={props.busy}
           onPress={props.onOcr}
-          onHint={hintLabel}
         />
         <IconButton
           icon="copy"
@@ -213,7 +205,6 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           tone="primary"
           disabled={props.busy}
           onPress={props.onCopy}
-          onHint={hintLabel}
         />
         <IconButton
           icon="save"
@@ -221,35 +212,31 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           tone="primary"
           disabled={props.busy}
           onPress={props.onSave}
-          onHint={hintLabel}
         />
         <IconButton
           icon="annotate"
           label="去标注"
           disabled={props.busy}
           onPress={props.onAnnotate}
-          onHint={hintLabel}
         />
         <IconButton
           icon="reselect"
           label="重选"
           disabled={props.busy}
           onPress={props.onReselect}
-          onHint={hintLabel}
         />
         <IconButton
           icon="cancel"
           label="取消"
           tone="danger"
           onPress={props.onCancel}
-          onHint={hintLabel}
         />
       </View>
 
       {/* The active tool's own settings, under the tools they apply to */}
       <View style={ROW}>
         <Each of={COLOURS} key={(value) => value}>
-          {(value) => <Swatch value={value()} />}
+          {(value) => <Swatch value={value()} size={22} />}
         </Each>
 
         <Divider />
@@ -259,9 +246,16 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           label="更细"
           disabled={strokeWidth() <= 1}
           onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))}
-          onHint={hintLabel}
         />
-        <Text style={{ width: 32, fontSize: 11.5, fontWeight: 600, color: "#E3E3E3", textAlign: "center" }}>
+        <Text
+          style={{
+            width: 40,
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: "#E3E3E3",
+            textAlign: "center",
+          }}
+        >
           {`${strokeWidth()}px`}
         </Text>
         <IconButton
@@ -269,19 +263,17 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           label="更粗"
           disabled={strokeWidth() >= 20}
           onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))}
-          onHint={hintLabel}
         />
 
         <If when={tool() === "step"}>
           <Divider />
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: "#9AA0A6" }}>
+          <Text style={{ fontSize: 12.5, fontWeight: 600, color: "#9AA0A6" }}>
             {`#${stepCounter()}`}
           </Text>
           <IconButton
             icon="reset"
             label="序号重置"
             onPress={() => stepCounter.set(1)}
-            onHint={hintLabel}
           />
         </If>
       </View>
@@ -296,21 +288,21 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
             paddingRight: 10,
             paddingTop: 5,
             paddingBottom: 5,
-            borderRadius: 12,
+            borderRadius: 14,
             borderWidth: 1,
             borderColor: "rgba(255,255,255,0.12)",
             backgroundColor: "rgba(24,25,26,0.96)",
             pointerEvents: "auto",
           }}
         >
-          <Text style={{ fontSize: 11.5, color: "#9AA0A6" }}>文字内容</Text>
+          <Text style={{ fontSize: 12, color: "#9AA0A6" }}>文字内容</Text>
           <Input
             value={textDraft()}
             onChange={(event) => textDraft.set(event.value)}
             style={{
-              width: 200,
-              height: 26,
-              fontSize: 12,
+              width: 220,
+              height: 28,
+              fontSize: 13,
               color: "#E3E3E3",
               backgroundColor: "#131314",
               borderRadius: 8,

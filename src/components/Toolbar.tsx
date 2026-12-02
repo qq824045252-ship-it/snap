@@ -53,16 +53,18 @@ export function Divider() {
   );
 }
 
-export function Swatch(props: { value: string }) {
+export function Swatch(props: { value: string; size?: number }) {
   const selected = () => color().toLowerCase() === props.value.toLowerCase();
+  const size = props.size ?? 18;
   return (
     <View
       role="button"
+      accessibilityLabel={`颜色 ${props.value}`}
       onPress={() => color.set(props.value)}
       style={{
-        width: 18,
-        height: 18,
-        borderRadius: 9,
+        width: size,
+        height: size,
+        borderRadius: size / 2,
         backgroundColor: props.value,
         borderWidth: selected() ? 2 : 1,
         borderColor: selected() ? "#1E1F20" : "rgba(255,255,255,0.2)",
