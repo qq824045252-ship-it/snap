@@ -6,11 +6,10 @@ import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
 import { drawAnnotation } from "../draw";
 import {
-  arrowOf,
-  arrowStyle,
   color,
   nextId,
   notify,
+  presetFor,
   stepCounter,
   strokeWidth,
   textDraft,
@@ -443,7 +442,6 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
       const currentTool = tool();
       const singlePoint = currentTool === "step" || currentTool === "text";
       const start = clampToRect(pt, current);
-      const preset = arrowOf(arrowStyle());
       draft.set({
         id: nextId("draft"),
         tool: currentTool,
@@ -452,8 +450,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         points: singlePoint ? [start] : [start, start],
         text: currentTool === "text" ? textDraft() : undefined,
         step: currentTool === "step" ? stepCounter() : undefined,
-        head: currentTool === "arrow" ? preset.head : undefined,
-        dashed: currentTool === "arrow" ? preset.dashed : undefined,
+        preset: presetFor(currentTool),
       });
       drag = { kind: "draw" };
       return;
@@ -547,9 +544,10 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     if (current.tool === "step") stepCounter.set(stepCounter() + 1);
   };
 
-  const onContextMenu = () => {
-    cancelCapture();
-  };
+  // A right click does nothing on purpose: it used to cancel the capture, and
+  // losing a marked-up selection to a stray right click was worse than having
+  // no shortcut at all. Esc and the 取消 button still leave the overlay.
+  const onContextMenu = () => {};
 
   const toolbarAnchor = () => {
     const sel = selection();

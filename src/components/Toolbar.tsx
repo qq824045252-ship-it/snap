@@ -1,11 +1,10 @@
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
-import type { ArrowStyle, Tool } from "../types";
+import type { Tool } from "../types";
 import { copyImage, runOcr, savePng } from "../io";
 import {
   activeItem,
   actualSize,
-  arrowStyle,
   canRedo,
   canUndo,
   clearAnnotations,
@@ -13,8 +12,10 @@ import {
   fitToStage,
   notify,
   ocrMode,
+  presetFor,
   redo,
   rotateActive,
+  setPreset,
   step as switchImage,
   stepCounter,
   strokeWidth,
@@ -27,6 +28,7 @@ import {
   zoomOut,
 } from "../state";
 import { Chip } from "./Chip";
+import { TOOL_PRESETS } from "./presets";
 
 const TOOLS: { id: Tool; label: string }[] = [
   { id: "arrow", label: "箭头" },
@@ -40,14 +42,8 @@ const TOOLS: { id: Tool; label: string }[] = [
 
 export const COLOURS = ["#F28B82", "#FDD663", "#81C995", "#A8C7FA", "#C58AF9", "#FFFFFF"];
 
-/** The arrow tool's presets, as the 标注 dock labels them. */
-const ARROW_PRESETS: { id: ArrowStyle; label: string }[] = [
-  { id: "line", label: "直线" },
-  { id: "arrow", label: "箭头" },
-  { id: "double", label: "双向" },
-  { id: "dashed", label: "虚线" },
-  { id: "dashedArrow", label: "虚线箭头" },
-];
+/** The active tool's presets, as the 标注 dock labels them. */
+const presetOptions = () => TOOL_PRESETS[tool()] ?? [];
 
 export function Divider() {
   return (
@@ -250,13 +246,13 @@ export function AnnotateDock() {
           pointerEvents: "auto",
         }}
       >
-        <If when={tool() === "arrow"}>
-          <Each of={ARROW_PRESETS} key={(entry) => entry.id}>
+        <If when={presetOptions().length > 0}>
+          <Each of={presetOptions()} key={(entry) => entry.id}>
             {(entry) => (
               <Chip
                 label={entry().label}
-                active={arrowStyle() === entry().id}
-                onPress={() => arrowStyle.set(entry().id)}
+                active={presetFor(tool()) === entry().id}
+                onPress={() => setPreset(tool(), entry().id)}
               />
             )}
           </Each>
@@ -267,13 +263,15 @@ export function AnnotateDock() {
           {(value) => <Swatch value={value()} />}
         </Each>
 
-        <Divider />
-
-        <Chip label="细" onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))} />
-        <Text style={{ fontSize: 11.5, fontWeight: 600, color: "#E3E3E3" }}>
-          {`${strokeWidth()}px`}
-        </Text>
-        <Chip label="粗" onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))} />
+        {/* Text size comes from its presets, so the stroke width leaves it alone */}
+        <If when={tool() !== "text"}>
+          <Divider />
+          <Chip label="细" onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))} />
+          <Text style={{ fontSize: 11.5, fontWeight: 600, color: "#E3E3E3" }}>
+            {`${strokeWidth()}px`}
+          </Text>
+          <Chip label="粗" onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))} />
+        </If>
 
         <If when={tool() === "step"}>
           <Divider />

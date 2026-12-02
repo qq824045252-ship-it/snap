@@ -2,13 +2,13 @@ import { Image, computed, signal } from "nsh";
 import type { PixelSize } from "nsh/types";
 import type {
   Annotation,
-  ArrowStyle,
   CaptureSession,
   GalleryItem,
   ImportedFolder,
   ImportedImage,
   OcrLine,
   OcrState,
+  Preset,
   Pt,
   Rect,
   Tool,
@@ -27,8 +27,15 @@ export const view = signal<"viewer" | "annotate">("viewer");
 export const galleryCollapsed = signal(false);
 export const galleryFilter = signal<GalleryFilter>("all");
 export const tool = signal<Tool>("arrow");
-/** The arrow tool's preset: which line and head the next arrow gets. */
-export const arrowStyle = signal<ArrowStyle>("arrow");
+/** Each tool's preset: the style the next mark of that tool is drawn with. */
+export const toolPresets = signal<Partial<Record<Tool, Preset>>>({
+  arrow: "arrow",
+  rect: "outline",
+  ellipse: "outline",
+  pen: "solid",
+  highlight: "brush",
+  text: "medium",
+});
 export const color = signal("#F28B82");
 export const strokeWidth = signal(4);
 export const textDraft = signal("标注");
@@ -91,24 +98,14 @@ export function emptyOcr(statusText = ""): OcrState {
   return { status: "idle", progress: 0, statusText, text: "", lines: [] };
 }
 
-/**
- * How one arrow preset paints: the head it carries and whether its line is
- * dashed. Kept here so the toolbar, the overlay and the annotator agree on what
- * each preset means.
- */
-export function arrowOf(style: ArrowStyle): { head: "line" | "arrow" | "double"; dashed: boolean } {
-  switch (style) {
-    case "line":
-      return { head: "line", dashed: false };
-    case "double":
-      return { head: "double", dashed: false };
-    case "dashed":
-      return { head: "line", dashed: true };
-    case "dashedArrow":
-      return { head: "arrow", dashed: true };
-    default:
-      return { head: "arrow", dashed: false };
-  }
+/** The preset `tool` draws with now: each tool keeps its own. */
+export function presetFor(tool: Tool): Preset {
+  return toolPresets()[tool] ?? "outline";
+}
+
+/** Sets the preset one tool draws with, leaving the other tools as they were. */
+export function setPreset(tool: Tool, preset: Preset) {
+  toolPresets.set({ ...toolPresets(), [tool]: preset });
 }
 
 let sequence = 0;

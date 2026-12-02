@@ -22,6 +22,20 @@ export type ArrowHead = "line" | "arrow" | "double";
 /** The arrow tool's presets, each a common line-and-head combination. */
 export type ArrowStyle = "line" | "arrow" | "double" | "dashed" | "dashedArrow";
 
+/** A tool's common style preset: one meaning per tool that offers it. */
+export type Preset =
+  | ArrowStyle
+  | "outline"
+  | "filled"
+  | "dashedRect"
+  | "solid"
+  | "soft"
+  | "brush"
+  | "block"
+  | "small"
+  | "medium"
+  | "large";
+
 export type Source = "sample" | "local" | "capture";
 
 /** One annotation, kept in image pixel space so zoom, pan and rotation never rewrite it. */
@@ -33,10 +47,8 @@ export interface Annotation {
   points: Pt[];
   text?: string;
   step?: number;
-  /** The arrow tool's head: none, one at the end, or one at each end. */
-  head?: ArrowHead;
-  /** Whether its line is dashed (the dashed arrow presets). */
-  dashed?: boolean;
+  /** The tool preset it was drawn with (a line style, fill style, size...). */
+  preset?: Preset;
 }
 
 /** One recognised line, in image pixels. */

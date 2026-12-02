@@ -1,10 +1,11 @@
 import { Canvas, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import type { ArrowStyle, Tool } from "../types";
-import { arrowStyle, stepCounter, strokeWidth, textDraft, tool } from "../state";
+import type { Tool } from "../types";
+import { presetFor, setPreset, stepCounter, strokeWidth, textDraft, tool } from "../state";
 import { COLOURS, Divider, Swatch } from "./Toolbar";
 import { paintIcon } from "./icons";
 import type { IconName } from "./icons";
+import { TOOL_PRESETS } from "./presets";
 
 /** Where the toolbar sits in the overlay, in overlay points. */
 export interface ToolbarAnchor {
@@ -42,14 +43,8 @@ const TOOL_BUTTONS: { id: Tool; icon: IconName; label: string }[] = [
   { id: "text", icon: "text", label: "文字" },
 ];
 
-/** What the arrow tool can draw, from a plain line to a dashed two-headed arrow. */
-const ARROW_PRESETS: { id: ArrowStyle; icon: IconName; label: string }[] = [
-  { id: "line", icon: "line", label: "直线" },
-  { id: "arrow", icon: "arrow", label: "箭头" },
-  { id: "double", icon: "double", label: "双向箭头" },
-  { id: "dashed", icon: "dashed", label: "虚线" },
-  { id: "dashedArrow", icon: "dashedArrow", label: "虚线箭头" },
-];
+/** The active tool's presets, as the property row shows them. */
+const presetOptions = () => TOOL_PRESETS[tool()] ?? [];
 
 const ROW = {
   flexDirection: "row" as const,
@@ -124,10 +119,26 @@ function IconButton(props: {
   );
 }
 
+/** The active tool's preset buttons: line style, fill, size — whatever it has. */
+function PresetButtons() {
+  return (
+    <Each of={presetOptions()} key={(entry) => entry.id}>
+      {(entry) => (
+        <IconButton
+          icon={entry().icon}
+          label={entry().label}
+          active={presetFor(tool()) === entry().id}
+          onPress={() => setPreset(tool(), entry().id)}
+        />
+      )}
+    </Each>
+  );
+}
+
 /**
  * The capture overlay's toolbar: one row of icon buttons (the annotation tools,
- * the edits that act on them, and the ways to finish the shot), with the colour
- * and stroke width of the active tool on the row beneath it.
+ * the edits that act on them, and the ways to finish the shot), with the active
+ * tool's presets, colour and stroke width on the row beneath it.
  */
 export function CaptureToolbar(props: CaptureToolbarProps) {
   return (
@@ -244,20 +255,7 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
 
       {/* The active tool's own settings, under the tools they apply to */}
       <View style={ROW}>
-        <If when={tool() === "arrow"}>
-          <Each of={ARROW_PRESETS} key={(entry) => entry.id}>
-            {(entry) => (
-              <IconButton
-                icon={entry().icon}
-                label={entry().label}
-                active={arrowStyle() === entry().id}
-                onPress={() => arrowStyle.set(entry().id)}
-              />
-            )}
-          </Each>
-          <Divider />
-        </If>
-
+        {/* What is being annotated comes first, then its look */}
         <If when={tool() === "text"}>
           <Input
             value={textDraft()}
@@ -278,35 +276,41 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           <Divider />
         </If>
 
+        <PresetButtons />
+        <If when={presetOptions().length > 0}>
+          <Divider />
+        </If>
+
         <Each of={COLOURS} key={(value) => value}>
           {(value) => <Swatch value={value()} size={22} />}
         </Each>
 
-        <Divider />
-
-        <IconButton
-          icon="minus"
-          label="更细"
-          disabled={strokeWidth() <= 1}
-          onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))}
-        />
-        <Text
-          style={{
-            width: 40,
-            fontSize: 12.5,
-            fontWeight: 600,
-            color: "#E3E3E3",
-            textAlign: "center",
-          }}
-        >
-          {`${strokeWidth()}px`}
-        </Text>
-        <IconButton
-          icon="plus"
-          label="更粗"
-          disabled={strokeWidth() >= 20}
-          onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))}
-        />
+        <If when={tool() !== "text"}>
+          <Divider />
+          <IconButton
+            icon="minus"
+            label="更细"
+            disabled={strokeWidth() <= 1}
+            onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))}
+          />
+          <Text
+            style={{
+              width: 40,
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: "#E3E3E3",
+              textAlign: "center",
+            }}
+          >
+            {`${strokeWidth()}px`}
+          </Text>
+          <IconButton
+            icon="plus"
+            label="更粗"
+            disabled={strokeWidth() >= 20}
+            onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))}
+          />
+        </If>
 
         <If when={tool() === "step"}>
           <Divider />

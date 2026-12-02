@@ -1,5 +1,5 @@
 import type { CanvasProps } from "nsh";
-import type { Annotation, GalleryItem, OcrLine, Pt, Rect } from "./types";
+import type { Annotation, ArrowHead, GalleryItem, OcrLine, Pt, Rect } from "./types";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 type Size = { width: number; height: number };
@@ -24,6 +24,18 @@ export interface Scene {
 }
 
 const ACCENT = "#A8C7FA";
+
+/** What each arrow preset draws: its head and whether its line is dashed. */
+const ARROW_STYLES: Record<string, { head: ArrowHead; dashed: boolean }> = {
+  line: { head: "line", dashed: false },
+  arrow: { head: "arrow", dashed: false },
+  double: { head: "double", dashed: false },
+  dashed: { head: "line", dashed: true },
+  dashedArrow: { head: "arrow", dashed: true },
+};
+
+/** Text sizes by preset, in image pixels. */
+const TEXT_SIZES: Record<string, number> = { small: 18, medium: 24, large: 34 };
 
 /** The centre the image is drawn around, in view points. */
 export function centreOf(size: Size, pan: Pt): Pt {
@@ -92,9 +104,14 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
 
   switch (a.tool) {
     case "rect": {
+      if (a.preset === "dashedRect") {
+        ctx.setLineDash([Math.max(5, lw * 2.6), Math.max(4, lw * 1.9)]);
+      }
       ctx.beginPath();
       ctx.rect(first.x, first.y, last.x - first.x, last.y - first.y);
-      ctx.stroke();
+      if (a.preset === "filled") ctx.fill();
+      else ctx.stroke();
+      if (a.preset === "dashedRect") ctx.setLineDash([]);
       break;
     }
     case "ellipse": {
@@ -108,37 +125,28 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
         0,
         Math.PI * 2,
       );
-      ctx.stroke();
+      if (a.preset === "filled") ctx.fill();
+      else ctx.stroke();
       break;
     }
     case "arrow": {
-      if (a.dashed) {
+      const style = ARROW_STYLES[a.preset ?? "arrow"] ?? ARROW_STYLES.arrow;
+      if (style.dashed) {
         ctx.setLineDash([Math.max(5, lw * 2.6), Math.max(4, lw * 1.9)]);
       }
       ctx.beginPath();
       ctx.moveTo(first.x, first.y);
       ctx.lineTo(last.x, last.y);
       ctx.stroke();
-      if (a.dashed) ctx.setLineDash([]);
-      const head = a.head ?? "arrow";
+      if (style.dashed) ctx.setLineDash([]);
       const angle = Math.atan2(last.y - first.y, last.x - first.x);
       const size = Math.max(lw * 3.2, 10 / zoom);
-      if (head !== "line") drawHead(ctx, last, angle, size);
-      if (head === "double") drawHead(ctx, first, angle + Math.PI, size);
+      if (style.head !== "line") drawHead(ctx, last, angle, size);
+      if (style.head === "double") drawHead(ctx, first, angle + Math.PI, size);
       break;
     }
     case "pen": {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i += 1) {
-        ctx.lineTo(pts[i].x, pts[i].y);
-      }
-      ctx.stroke();
-      break;
-    }
-    case "highlight": {
-      ctx.globalAlpha = 0.32;
-      ctx.lineWidth = lw * 4;
+      if (a.preset === "soft") ctx.globalAlpha = 0.5;
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < pts.length; i += 1) {
@@ -146,6 +154,29 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       }
       ctx.stroke();
       ctx.globalAlpha = 1;
+      break;
+    }
+    case "highlight": {
+      if (a.preset === "block") {
+        ctx.globalAlpha = 0.28;
+        ctx.fillRect(
+          Math.min(first.x, last.x),
+          Math.min(first.y, last.y),
+          Math.abs(last.x - first.x),
+          Math.abs(last.y - first.y),
+        );
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.globalAlpha = 0.32;
+        ctx.lineWidth = lw * 4;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i += 1) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       break;
     }
     case "step": {
@@ -161,12 +192,12 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       break;
     }
     case "text": {
-      const size = Math.max(lw * 4.5, 16 / zoom);
+      const size = TEXT_SIZES[a.preset ?? "medium"] ?? TEXT_SIZES.medium;
       ctx.font = `600 ${size}px "DM Sans", sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       const text = a.text ?? "";
-      ctx.lineWidth = Math.max(2, lw * 1.6);
+      ctx.lineWidth = Math.max(1.5, size * 0.13);
       ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
       ctx.strokeText(text, first.x, first.y);
       ctx.fillStyle = a.color;

@@ -10,11 +10,19 @@ export type IconName =
   | "dashed"
   | "dashedArrow"
   | "rect"
+  | "rectFilled"
+  | "rectDashed"
   | "ellipse"
+  | "ellipseFilled"
   | "pen"
+  | "penSoft"
   | "highlight"
+  | "highlightBlock"
   | "step"
   | "text"
+  | "textSmall"
+  | "textMedium"
+  | "textLarge"
   | "undo"
   | "redo"
   | "trash"
@@ -141,10 +149,30 @@ export function paintIcon(
       ctx.stroke();
       break;
     }
+    case "rectFilled": {
+      ctx.beginPath();
+      ctx.roundRect(3.4, 5, 11.2, 8, 1.4);
+      ctx.fill();
+      break;
+    }
+    case "rectDashed": {
+      ctx.setLineDash([2.6, 2]);
+      ctx.beginPath();
+      ctx.roundRect(3.4, 5, 11.2, 8, 1.4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      break;
+    }
     case "ellipse": {
       ctx.beginPath();
       ctx.ellipse(9, 9, 5.8, 4.4, 0, 0, Math.PI * 2);
       ctx.stroke();
+      break;
+    }
+    case "ellipseFilled": {
+      ctx.beginPath();
+      ctx.ellipse(9, 9, 5.8, 4.4, 0, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
     case "pen": {
@@ -160,6 +188,20 @@ export function paintIcon(
       ctx.moveTo(10.2, 4.8);
       ctx.lineTo(13.2, 7.8);
       ctx.stroke();
+      break;
+    }
+    case "penSoft": {
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(11.4, 3.6);
+      ctx.lineTo(14.4, 6.6);
+      ctx.lineTo(7.4, 13.6);
+      ctx.lineTo(3.9, 14.1);
+      ctx.lineTo(4.4, 10.6);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
       break;
     }
     case "highlight": {
@@ -179,6 +221,15 @@ export function paintIcon(
       ctx.stroke();
       break;
     }
+    case "highlightBlock": {
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      ctx.beginPath();
+      ctx.roundRect(3.6, 5.6, 10.8, 6.8, 1);
+      ctx.fill();
+      ctx.restore();
+      break;
+    }
     case "step": {
       ctx.beginPath();
       ctx.arc(9, 9, 5.6, 0, Math.PI * 2);
@@ -193,6 +244,34 @@ export function paintIcon(
       ctx.lineTo(13.6, 4.6);
       ctx.moveTo(9, 4.6);
       ctx.lineTo(9, 13.8);
+      ctx.stroke();
+      break;
+    }
+    case "textSmall": {
+      ctx.beginPath();
+      ctx.moveTo(5.8, 6.6);
+      ctx.lineTo(12.2, 6.6);
+      ctx.moveTo(9, 6.6);
+      ctx.lineTo(9, 12.2);
+      ctx.stroke();
+      break;
+    }
+    case "textMedium": {
+      ctx.beginPath();
+      ctx.moveTo(4.8, 5.6);
+      ctx.lineTo(13.2, 5.6);
+      ctx.moveTo(9, 5.6);
+      ctx.lineTo(9, 13.4);
+      ctx.stroke();
+      break;
+    }
+    case "textLarge": {
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.moveTo(3.8, 4.2);
+      ctx.lineTo(14.2, 4.2);
+      ctx.moveTo(9, 4.2);
+      ctx.lineTo(9, 14.6);
       ctx.stroke();
       break;
     }
