@@ -1,6 +1,6 @@
-import { Canvas, Text, View, effect } from "nsh";
+import { Canvas, Image, Text, View, effect } from "nsh";
 import type { MouseEvent, WheelEvent } from "nsh/types";
-import { paintScene, toImage } from "../draw";
+import { centreOf, paintScene, toImage } from "../draw";
 import type { Pt } from "../types";
 import { runOcr } from "../io";
 import {
@@ -196,7 +196,7 @@ export function Stage() {
 
   return (
     <View
-      style={{ flex: 1, position: "relative" }}
+      style={{ flex: 1, position: "relative", backgroundColor: "#131314", overflow: "hidden" }}
       onLayout={(event) =>
         stageSize.set({ width: event.bounds.size.width, height: event.bounds.size.height })
       }
@@ -209,8 +209,35 @@ export function Stage() {
       onTouchCancel={onTouchEnd}
       onWheel={onWheel}
     >
+      {/*
+        The picture is an image view, not a canvas draw: the platform's image
+        pipeline filters a shrinking bitmap like mipmaps, while a canvas
+        minifies a photo in one bilinear step and smears its text. The canvas
+        above it is the transparent layer for annotations and the marquee.
+      */}
+      {(() => {
+        const item = activeItem();
+        if (!item) return null;
+        const scale = zoom();
+        const c = centreOf(stageSize(), pan());
+        return (
+          <Image
+            src={item.src}
+            style={{
+              position: "absolute",
+              left: c.x - (item.width * scale) / 2,
+              top: c.y - (item.height * scale) / 2,
+              width: item.width * scale,
+              height: item.height * scale,
+              rotate: `${item.rotation}deg`,
+              pointerEvents: "none",
+            }}
+          />
+        );
+      })()}
+
       <Canvas
-        style={{ flex: 1 }}
+        style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, pointerEvents: "none" }}
         draw={(ctx, size) => {
           const item = activeItem();
           paintScene(ctx, size, {
@@ -221,6 +248,7 @@ export function Stage() {
             draft: draft(),
             region: region(),
             ocrLines: item ? item.ocr.lines : [],
+            includeImage: false,
           });
         }}
       />

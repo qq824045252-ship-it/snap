@@ -1,5 +1,4 @@
 import type { CanvasProps } from "nsh";
-import { mipFor, mipLevelFor, mipVersion } from "./mips";
 import type { Annotation, GalleryItem, OcrLine, Pt, Rect } from "./types";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
@@ -14,6 +13,14 @@ export interface Scene {
   region: Rect | null;
   /** Lines the local OCR recognised, drawn as subtle highlights. */
   ocrLines: OcrLine[];
+  /**
+   * Whether this paint draws the picture and the background itself. On screen
+   * it is false: the `<Image>` under this canvas draws the picture through the
+   * platform's image pipeline (which filters a shrinking bitmap like mipmaps),
+   * and this canvas is a transparent layer of annotations over it. Exporting
+   * draws everything, at the image's own pixels.
+   */
+  includeImage: boolean;
 }
 
 const ACCENT = "#A8C7FA";
@@ -170,8 +177,10 @@ function drawEmptyState(ctx: Ctx2D, size: Size) {
 
 /** Paints the whole stage: the image, its annotations, the draft and the marquee. */
 export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
-  ctx.fillStyle = "#131314";
-  ctx.fillRect(0, 0, size.width, size.height);
+  if (scene.includeImage) {
+    ctx.fillStyle = "#131314";
+    ctx.fillRect(0, 0, size.width, size.height);
+  }
 
   const item = scene.item;
   if (!item) {
@@ -187,21 +196,14 @@ export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
   ctx.translate(-item.width / 2, -item.height / 2);
 
   try {
-    // Draw from the pyramid level nearest the on-screen scale: the canvas
-    // minifies with a bilinear filter and no mipmaps, so a 2560-wide capture
-    // shown at 45% loses its text otherwise. `mipVersion` is read so the canvas
-    // repaints once a level is ready.
-    const level = mipLevelFor(scene.zoom);
-    mipVersion();
-    const mip = mipFor(item, level);
-    if (mip) {
-      ctx.drawImage(mip.url, 0, 0, item.width / mip.scale, item.height / mip.scale);
-    } else {
+    if (scene.includeImage) {
       ctx.drawImage(item.src, 0, 0, item.width, item.height);
     }
   } catch {
-    ctx.fillStyle = "#282A2C";
-    ctx.fillRect(0, 0, item.width, item.height);
+    if (scene.includeImage) {
+      ctx.fillStyle = "#282A2C";
+      ctx.fillRect(0, 0, item.width, item.height);
+    }
   }
 
   // OCR lines sit under the annotations, as a quiet highlight.

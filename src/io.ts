@@ -129,6 +129,7 @@ async function renderComposed(item: GalleryItem): Promise<Uint8Array> {
       draft: null,
       region: null,
       ocrLines: [],
+      includeImage: true,
     }),
   );
 }
