@@ -92,7 +92,7 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `src/draw.ts` | 一个绘制函数同时服务屏幕与导出：图片、标注、草稿、OCR 高亮、选区 |
 | `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、剪贴板 |
 | `src/capture.ts` | 截图覆层用到的合成与动作：裁选区 + 画标注、选区 OCR、复制、保存 |
-| `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`Chip` |
+| `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`icons`、`Chip` |
 | `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize`、`Screen.capture`、`Folder.*` 与 `ClipboardImage.write`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
 | `ext/nshsnap-native/src/clipboard_image.rs` | 剪贴板多格式写图（`CF_DIBV5` / `CF_DIB` / `PNG`），见下面「剪贴板」一节 |
 | `ext/nshsnap-native/models/` | PP-OCRv6 Small 的两个 `.onnx`（det 9.88 MB、rec 21.2 MB）与 `ppocrv6_dict.txt`，`include_bytes!` / `include_str!` 编进二进制；来源、校验值与许可见 [`models/NOTICE.md`](ext/nshsnap-native/models/NOTICE.md) |
@@ -111,8 +111,12 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   （按 Z 序、排除自己与桌面外壳、按 DPI 折算成截屏像素坐标），然后在无边框全屏覆层里选：
   悬停高亮窗口、单击选中该窗口、拖出自定义区域。选区确定后**工具条贴着选区出现**
   （默认在选区下方；下方放不下就翻到上方，两边都不够才钉在屏幕底边），左边与选区对齐、
-  永远在屏幕内。工具条就是整个标注菜单：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字、
-  六种颜色、线宽、撤销 / 重做 / 清空，外加 `框选 OCR`、`复制`、`保存`、`去标注`、`重选`、`取消`。
+  永远在屏幕内。工具条是**一行图标**：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字、
+  撤销 / 重做 / 清空，再接 `框选 OCR`、`复制`、`保存`、`去标注`、`重选`、`取消`；
+  **颜色与线宽在工具行下面一行**（选中哪个工具，它的颜色/粗细就在工具下面），
+  文字工具再多一行输入框。图标不是图片资源，而是 `src/components/icons.ts` 用 Canvas
+  按状态自绘的线条（选中的图标在浅蓝底上转成深色、禁用变灰），所以没有一套套图要维护，
+  悬停时按钮名字显示在工具条上方的提示条里。
   标注直接画在选区里（按屏幕像素存，裁切时平移），`复制` 会先合成「选区 + 标注」再进剪贴板，
   `保存` 落 `~/Pictures/nshsnap/`，两者都会把这张图留在「截图」分组；`去标注` 带着已有标注进主窗口标注器。
   `Enter` 复制（没有选区就整屏），`Esc` 或右键取消。结果进「截图」分组。

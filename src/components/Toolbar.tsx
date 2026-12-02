@@ -27,7 +27,7 @@ import {
 } from "../state";
 import { Chip } from "./Chip";
 
-export const TOOLS: { id: Tool; label: string }[] = [
+const TOOLS: { id: Tool; label: string }[] = [
   { id: "arrow", label: "箭头" },
   { id: "rect", label: "矩形" },
   { id: "ellipse", label: "椭圆" },
