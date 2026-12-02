@@ -14,10 +14,11 @@ import type {
 import pavilionDusk from "../assets/pavilion_dusk.jpg";
 import studioDesk from "../assets/studio_desk.jpg";
 
-export type GalleryFilter = "all" | "local" | "capture";
+export type GalleryFilter = "all" | "images" | "folders" | "capture";
 
 export const items = signal<GalleryItem[]>([]);
 export const folders = signal<ImportedFolder[]>([]);
+export const activeFolderPath = signal<string | null>(null);
 export const activeId = signal<string | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
 export const galleryCollapsed = signal(false);
@@ -42,11 +43,22 @@ export const lastMessage = signal("");
 
 export const activeItem = computed(() => items().find((item) => item.id === activeId()) ?? null);
 export const activeIndex = computed(() => items().findIndex((item) => item.id === activeId()));
+export const activeFolder = computed(
+  () => folders().find((entry) => entry.path === activeFolderPath()) ?? null,
+);
+
 export const filteredItems = computed(() => {
   const filter = galleryFilter();
   const list = items();
   if (filter === "all") return list;
-  if (filter === "local") return list.filter((item) => item.source === "local" || item.source === "sample");
+  if (filter === "images") {
+    return list.filter((item) => !item.folderPath && item.source !== "capture");
+  }
+  if (filter === "folders") {
+    const selected = activeFolderPath();
+    if (selected) return list.filter((item) => item.folderPath === selected);
+    return list.filter((item) => Boolean(item.folderPath));
+  }
   return list.filter((item) => item.source === "capture");
 });
 
@@ -110,6 +122,16 @@ export function addImages(images: ImportedImage[], select = true) {
   if (select && created.length > 0) selectItem(created[0].id);
 }
 
+export function selectFolder(path: string | null) {
+  activeFolderPath.set(path);
+  const matching = path
+    ? items().filter((item) => item.folderPath === path)
+    : items().filter((item) => Boolean(item.folderPath));
+  if (matching.length > 0 && !matching.some((item) => item.id === activeId())) {
+    selectItem(matching[0].id);
+  }
+}
+
 export function replaceFolderImages(
   folder: ImportedFolder,
   images: ImportedImage[],
@@ -146,6 +168,10 @@ export function replaceFolderImages(
   const kept = items().filter((item) => item.folderPath !== folder.path);
   items.set([...created, ...kept]);
 
+  if (selectFirst || activeFolderPath() === null) {
+    activeFolderPath.set(folder.path);
+  }
+
   if ((selectFirst || (activeId() !== null && removedIds.has(activeId()!))) && created.length > 0) {
     selectItem(created[0].id);
   }
@@ -158,7 +184,13 @@ export function setFolderPinned(path: string, pinned: boolean) {
 }
 
 export function removeFolderState(path: string) {
-  folders.set(folders().filter((entry) => entry.path !== path));
+  const nextFolders = folders().filter((entry) => entry.path !== path);
+  folders.set(nextFolders);
+
+  if (activeFolderPath() === path) {
+    activeFolderPath.set(nextFolders[0]?.path ?? null);
+  }
+
   const removedIds = new Set(
     items()
       .filter((item) => item.folderPath === path)
@@ -170,7 +202,8 @@ export function removeFolderState(path: string) {
   items.set(rest);
 
   if (activeId() !== null && removedIds.has(activeId()!)) {
-    activeId.set(rest[0]?.id ?? null);
+    const visible = filteredItems();
+    activeId.set(visible[0]?.id ?? rest[0]?.id ?? null);
     region.set(null);
     draft.set(null);
     ocrMode.set(false);
@@ -202,7 +235,8 @@ export function deleteItem(id: string) {
     );
   }
   if (activeId() === id) {
-    activeId.set(rest[0]?.id ?? null);
+    const visible = filteredItems();
+    activeId.set(visible[0]?.id ?? rest[0]?.id ?? null);
     region.set(null);
     draft.set(null);
     ocrMode.set(false);

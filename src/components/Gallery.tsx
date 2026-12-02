@@ -3,26 +3,30 @@ import type { Accessor } from "nsh";
 import type { GalleryItem, ImportedFolder, Source } from "../types";
 import { importFolder, importImages, removeFolder, togglePinFolder } from "../io";
 import {
+  activeFolder,
+  activeFolderPath,
   activeId,
   deleteItem,
   filteredItems,
   folders,
   galleryCollapsed,
   galleryFilter,
+  selectFolder,
   selectItem,
 } from "../state";
 import type { GalleryFilter } from "../state";
 import { Chip } from "./Chip";
 
 const SOURCE_LABEL: Record<Source, string> = {
-  local: "本地",
+  local: "图片",
   capture: "截图",
   sample: "示例",
 };
 
 const FILTER_TABS: { id: GalleryFilter; label: string }[] = [
   { id: "all", label: "全部" },
-  { id: "local", label: "本地" },
+  { id: "images", label: "图片" },
+  { id: "folders", label: "文件夹" },
   { id: "capture", label: "截图" },
 ];
 
@@ -30,7 +34,12 @@ function FilterTab(props: { id: GalleryFilter; label: string }) {
   return (
     <View
       role="button"
-      onPress={() => galleryFilter.set(props.id)}
+      onPress={() => {
+        galleryFilter.set(props.id);
+        if (props.id === "folders" && activeFolderPath() === null && folders().length > 0) {
+          selectFolder(folders()[0].path);
+        }
+      }}
       style={{
         flex: 1,
         height: 26,
@@ -43,7 +52,7 @@ function FilterTab(props: { id: GalleryFilter; label: string }) {
     >
       <Text
         style={{
-          fontSize: 11.5,
+          fontSize: 11,
           fontWeight: 600,
           color: galleryFilter() === props.id ? "#E3E3E3" : "#8E918F",
         }}
@@ -55,33 +64,49 @@ function FilterTab(props: { id: GalleryFilter; label: string }) {
 }
 
 function FolderRow(props: { folder: Accessor<ImportedFolder> }) {
+  const selected = () => activeFolderPath() === props.folder().path;
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
         gap: 6,
-        paddingLeft: 10,
+        paddingLeft: 8,
         paddingRight: 6,
         paddingTop: 6,
         paddingBottom: 6,
         borderRadius: 10,
-        backgroundColor: props.folder().pinned ? "rgba(168,199,250,0.12)" : "#161718",
+        borderWidth: 1,
+        borderColor: selected() ? "rgba(168,199,250,0.45)" : "transparent",
+        backgroundColor: selected() ? "rgba(168,199,250,0.16)" : "#161718",
+      }}
+      hoverStyle={{
+        backgroundColor: selected() ? "rgba(168,199,250,0.2)" : "#26282A",
       }}
     >
-      <View style={{ flex: 1, flexDirection: "column", gap: 1 }}>
+      {/* Click folder name/meta to filter gallery strictly to this folder */}
+      <View
+        role="button"
+        onPress={() => selectFolder(props.folder().path)}
+        style={{
+          flex: 1,
+          flexDirection: "column",
+          gap: 1,
+          cursor: "pointer",
+        }}
+      >
         <Text
           style={{
             fontSize: 12,
             fontWeight: 600,
-            color: props.folder().pinned ? "#DCE5F5" : "#C4C7C5",
+            color: selected() ? "#E3E3E3" : "#C4C7C5",
             numberOfLines: 1,
             textOverflow: "ellipsis",
           }}
         >
           {props.folder().name}
         </Text>
-        <Text style={{ fontSize: 10, color: "#8E918F" }}>
+        <Text style={{ fontSize: 10, color: selected() ? "#A8C7FA" : "#8E918F" }}>
           {`${props.folder().count} 张 · ${props.folder().pinned ? "已钉住" : "本次有效"}`}
         </Text>
       </View>
@@ -131,6 +156,14 @@ function FolderRow(props: { folder: Accessor<ImportedFolder> }) {
       </View>
     </View>
   );
+}
+
+function sourceBadgeFor(item: GalleryItem): string {
+  if (item.folderPath) {
+    const match = folders().find((entry) => entry.path === item.folderPath);
+    if (match) return match.name;
+  }
+  return SOURCE_LABEL[item.source];
 }
 
 function Thumb(props: { item: Accessor<GalleryItem> }) {
@@ -184,8 +217,15 @@ function Thumb(props: { item: Accessor<GalleryItem> }) {
           >
             {props.item().name}
           </Text>
-          <Text style={{ fontSize: 10.5, color: "#8E918F" }}>
-            {`${props.item().width}×${props.item().height} · ${SOURCE_LABEL[props.item().source]}${
+          <Text
+            style={{
+              fontSize: 10.5,
+              color: "#8E918F",
+              numberOfLines: 1,
+              textOverflow: "ellipsis",
+            }}
+          >
+            {`${props.item().width}×${props.item().height} · ${sourceBadgeFor(props.item())}${
               props.item().annotations.length > 0 ? ` · ${props.item().annotations.length} 标` : ""
             }`}
           </Text>
@@ -218,7 +258,7 @@ export function Gallery() {
       else={
         <View
           style={{
-            width: 256,
+            width: 262,
             flexDirection: "column",
             borderRightWidth: 1,
             borderRightColor: "rgba(255,255,255,0.08)",
@@ -260,7 +300,7 @@ export function Gallery() {
             </View>
           </View>
 
-          {/* Segmented filter */}
+          {/* Segmented 4-way filter: 全部 / 图片 / 文件夹 / 截图 */}
           <View style={{ paddingLeft: 12, paddingRight: 12, paddingBottom: 10 }}>
             <View
               style={{
@@ -276,8 +316,8 @@ export function Gallery() {
             </View>
           </View>
 
-          {/* Imported / pinned folders strip (visible in 全部 and 本地) */}
-          <If when={galleryFilter() !== "capture" && folders().length > 0}>
+          {/* Selectable folders list inside 文件夹 tab */}
+          <If when={galleryFilter() === "folders"}>
             <View
               style={{
                 flexDirection: "column",
@@ -285,23 +325,67 @@ export function Gallery() {
                 paddingLeft: 10,
                 paddingRight: 10,
                 paddingBottom: 10,
+                borderBottomWidth: 1,
+                borderBottomColor: "rgba(255,255,255,0.06)",
+                marginBottom: 8,
               }}
             >
-              <Text
+              <View
                 style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  letterSpacing: 1,
-                  color: "#7C8085",
+                  flexDirection: "row",
+                  alignItems: "center",
                   paddingLeft: 4,
+                  paddingRight: 4,
                   paddingBottom: 2,
                 }}
               >
-                本地文件夹
-              </Text>
-              <Each of={folders()} key={(folder) => folder.path}>
-                {(folder) => <FolderRow folder={folder} />}
-              </Each>
+                <Text style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: "#7C8085" }}>
+                  文件夹列表
+                </Text>
+                <View style={{ flex: 1 }} />
+                <If when={folders().length > 1}>
+                  <View
+                    role="button"
+                    onPress={() => selectFolder(null)}
+                    style={{
+                      paddingLeft: 6,
+                      paddingRight: 6,
+                      paddingTop: 2,
+                      paddingBottom: 2,
+                      borderRadius: 6,
+                      backgroundColor: activeFolderPath() === null ? "rgba(168,199,250,0.16)" : "transparent",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 600,
+                        color: activeFolderPath() === null ? "#A8C7FA" : "#8E918F",
+                      }}
+                    >
+                      查看全部
+                    </Text>
+                  </View>
+                </If>
+              </View>
+
+              <If
+                when={folders().length > 0}
+                else={
+                  <View style={{ paddingTop: 10, paddingBottom: 10, alignItems: "center" }}>
+                    <Text style={{ fontSize: 11, color: "#8E918F" }}>
+                      点击上方「导入文件夹」添加目录
+                    </Text>
+                  </View>
+                }
+              >
+                <Scroll style={{ maxHeight: 168 }} contentStyle={{ gap: 4 }}>
+                  <Each of={folders()} key={(folder) => folder.path}>
+                    {(folder) => <FolderRow folder={folder} />}
+                  </Each>
+                </Scroll>
+              </If>
             </View>
           </If>
 
@@ -315,10 +399,28 @@ export function Gallery() {
               paddingBottom: 6,
             }}
           >
-            <Text style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 1, color: "#7C8085" }}>
-              图库
+            <Text
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                letterSpacing: 0.8,
+                color: "#7C8085",
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+                flex: 1,
+              }}
+            >
+              {(() => {
+                const filter = galleryFilter();
+                if (filter === "folders") {
+                  const selected = activeFolder();
+                  return selected ? `图库 · ${selected.name}` : "图库 · 全部文件夹";
+                }
+                if (filter === "images") return "图库 · 单张图片";
+                if (filter === "capture") return "图库 · 截图";
+                return "图库";
+              })()}
             </Text>
-            <View style={{ flex: 1 }} />
             <Text style={{ fontSize: 10.5, color: "#7C8085" }}>{`${filteredItems().length} 张`}</Text>
           </View>
 
@@ -328,7 +430,13 @@ export function Gallery() {
               when={filteredItems().length > 0}
               else={
                 <View style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 28, alignItems: "center" }}>
-                  <Text style={{ fontSize: 11.5, color: "#8E918F" }}>暂无匹配图片</Text>
+                  <Text style={{ fontSize: 11.5, color: "#8E918F" }}>
+                    {galleryFilter() === "folders"
+                      ? "请选择或导入一个文件夹"
+                      : galleryFilter() === "capture"
+                        ? "暂无截图"
+                        : "暂无匹配图片"}
+                  </Text>
                 </View>
               }
             >

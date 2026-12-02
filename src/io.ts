@@ -154,6 +154,9 @@ export async function importImages() {
       return;
     }
     addImages(accepted);
+    if (galleryFilter() === "folders" || galleryFilter() === "capture") {
+      galleryFilter.set("images");
+    }
     view.set("viewer");
     ocrMode.set(false);
     notify(`已打开 ${accepted.length} 张图片`, "success");
@@ -231,7 +234,7 @@ async function loadFolder(
   return loaded.length;
 }
 
-/** One-off folder import into the 本地 gallery; user can pin it afterwards to persist across restarts. */
+/** One-off folder import; auto-switches to 文件夹 tab and selects the newly imported folder. */
 export async function importFolder() {
   try {
     const raw = await Folder.pick();
@@ -241,7 +244,7 @@ export async function importFolder() {
     notify("正在导入文件夹…", "info");
     const count = await loadFolder(picked.path, { pinned: false, selectFirst: true });
     if (count > 0) {
-      if (galleryFilter() === "capture") galleryFilter.set("local");
+      galleryFilter.set("folders");
       view.set("viewer");
       ocrMode.set(false);
       notify(`已导入 ${count} 张图片，可在左侧点击「钉住」保持`, "success");
@@ -310,6 +313,9 @@ export async function captureScreen() {
         source: "capture",
       },
     ]);
+    if (galleryFilter() === "images" || galleryFilter() === "folders") {
+      galleryFilter.set("capture");
+    }
     view.set("viewer");
     ocrMode.set(true);
     notify("已截屏，直接拖出选区即可框选 OCR", "success");
@@ -433,6 +439,9 @@ export async function pasteImage() {
       return;
     }
     addImages([{ name: `paste_${stamp()}.png`, src: image.url, width: image.size.width, height: image.size.height }]);
+    if (galleryFilter() === "folders" || galleryFilter() === "capture") {
+      galleryFilter.set("images");
+    }
     view.set("viewer");
     ocrMode.set(false);
     notify("已粘贴剪贴板图片", "success");
