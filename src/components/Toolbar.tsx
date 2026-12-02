@@ -1,10 +1,11 @@
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
-import type { Tool } from "../types";
+import type { ArrowStyle, Tool } from "../types";
 import { copyImage, runOcr, savePng } from "../io";
 import {
   activeItem,
   actualSize,
+  arrowStyle,
   canRedo,
   canUndo,
   clearAnnotations,
@@ -38,6 +39,15 @@ const TOOLS: { id: Tool; label: string }[] = [
 ];
 
 export const COLOURS = ["#F28B82", "#FDD663", "#81C995", "#A8C7FA", "#C58AF9", "#FFFFFF"];
+
+/** The arrow tool's presets, as the 标注 dock labels them. */
+const ARROW_PRESETS: { id: ArrowStyle; label: string }[] = [
+  { id: "line", label: "直线" },
+  { id: "arrow", label: "箭头" },
+  { id: "double", label: "双向" },
+  { id: "dashed", label: "虚线" },
+  { id: "dashedArrow", label: "虚线箭头" },
+];
 
 export function Divider() {
   return (
@@ -240,6 +250,19 @@ export function AnnotateDock() {
           pointerEvents: "auto",
         }}
       >
+        <If when={tool() === "arrow"}>
+          <Each of={ARROW_PRESETS} key={(entry) => entry.id}>
+            {(entry) => (
+              <Chip
+                label={entry().label}
+                active={arrowStyle() === entry().id}
+                onPress={() => arrowStyle.set(entry().id)}
+              />
+            )}
+          </Each>
+          <Divider />
+        </If>
+
         <Each of={COLOURS} key={(value) => value}>
           {(value) => <Swatch value={value()} />}
         </Each>

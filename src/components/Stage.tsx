@@ -6,6 +6,8 @@ import { runOcr } from "../io";
 import {
   activeItem,
   actualSize,
+  arrowOf,
+  arrowStyle,
   color,
   commitAnnotations,
   draft,
@@ -113,6 +115,7 @@ export function Stage() {
 
     const currentTool = tool();
     const singlePoint = currentTool === "step" || currentTool === "text";
+    const preset = arrowOf(arrowStyle());
     draft.set({
       id: nextId("draft"),
       tool: currentTool,
@@ -121,6 +124,8 @@ export function Stage() {
       points: singlePoint ? [point] : [point, point],
       text: currentTool === "text" ? textDraft() : undefined,
       step: currentTool === "step" ? stepCounter() : undefined,
+      head: currentTool === "arrow" ? preset.head : undefined,
+      dashed: currentTool === "arrow" ? preset.dashed : undefined,
     });
     drag = { kind: "draw" };
   };

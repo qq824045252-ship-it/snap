@@ -5,7 +5,17 @@ import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
 import { drawAnnotation } from "../draw";
-import { color, nextId, notify, stepCounter, strokeWidth, textDraft, tool } from "../state";
+import {
+  arrowOf,
+  arrowStyle,
+  color,
+  nextId,
+  notify,
+  stepCounter,
+  strokeWidth,
+  textDraft,
+  tool,
+} from "../state";
 import type { Annotation, CaptureSession, DetectedWindow, Pt, Rect } from "../types";
 import { CaptureToolbar } from "./CaptureToolbar";
 import { Chip } from "./Chip";
@@ -433,6 +443,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
       const currentTool = tool();
       const singlePoint = currentTool === "step" || currentTool === "text";
       const start = clampToRect(pt, current);
+      const preset = arrowOf(arrowStyle());
       draft.set({
         id: nextId("draft"),
         tool: currentTool,
@@ -441,6 +452,8 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         points: singlePoint ? [start] : [start, start],
         text: currentTool === "text" ? textDraft() : undefined,
         step: currentTool === "step" ? stepCounter() : undefined,
+        head: currentTool === "arrow" ? preset.head : undefined,
+        dashed: currentTool === "arrow" ? preset.dashed : undefined,
       });
       drag = { kind: "draw" };
       return;

@@ -5,6 +5,10 @@ type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 /** Every glyph the capture toolbar draws, in an 18 × 18 box. */
 export type IconName =
   | "arrow"
+  | "line"
+  | "double"
+  | "dashed"
+  | "dashedArrow"
   | "rect"
   | "ellipse"
   | "pen"
@@ -94,6 +98,41 @@ export function paintIcon(
       ctx.lineTo(13.8, 4.2);
       ctx.stroke();
       head(ctx, 13.8, 4.2, -Math.PI / 4, 3.6);
+      break;
+    }
+    case "line": {
+      ctx.beginPath();
+      ctx.moveTo(4.2, 13.8);
+      ctx.lineTo(13.8, 4.2);
+      ctx.stroke();
+      break;
+    }
+    case "double": {
+      ctx.beginPath();
+      ctx.moveTo(4.2, 13.8);
+      ctx.lineTo(13.8, 4.2);
+      ctx.stroke();
+      head(ctx, 13.8, 4.2, -Math.PI / 4, 3.4);
+      head(ctx, 4.2, 13.8, (Math.PI * 3) / 4, 3.4);
+      break;
+    }
+    case "dashed": {
+      ctx.setLineDash([3, 2.4]);
+      ctx.beginPath();
+      ctx.moveTo(4.2, 13.8);
+      ctx.lineTo(13.8, 4.2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      break;
+    }
+    case "dashedArrow": {
+      ctx.setLineDash([3, 2.4]);
+      ctx.beginPath();
+      ctx.moveTo(4.2, 13.8);
+      ctx.lineTo(13.8, 4.2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      head(ctx, 13.8, 4.2, -Math.PI / 4, 3.4);
       break;
     }
     case "rect": {

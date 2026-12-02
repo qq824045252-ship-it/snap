@@ -1,7 +1,7 @@
 import { Canvas, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import type { Tool } from "../types";
-import { stepCounter, strokeWidth, textDraft, tool } from "../state";
+import type { ArrowStyle, Tool } from "../types";
+import { arrowStyle, stepCounter, strokeWidth, textDraft, tool } from "../state";
 import { COLOURS, Divider, Swatch } from "./Toolbar";
 import { paintIcon } from "./icons";
 import type { IconName } from "./icons";
@@ -40,6 +40,15 @@ const TOOL_BUTTONS: { id: Tool; icon: IconName; label: string }[] = [
   { id: "highlight", icon: "highlight", label: "高亮" },
   { id: "step", icon: "step", label: "序号" },
   { id: "text", icon: "text", label: "文字" },
+];
+
+/** What the arrow tool can draw, from a plain line to a dashed two-headed arrow. */
+const ARROW_PRESETS: { id: ArrowStyle; icon: IconName; label: string }[] = [
+  { id: "line", icon: "line", label: "直线" },
+  { id: "arrow", icon: "arrow", label: "箭头" },
+  { id: "double", icon: "double", label: "双向箭头" },
+  { id: "dashed", icon: "dashed", label: "虚线" },
+  { id: "dashedArrow", icon: "dashedArrow", label: "虚线箭头" },
 ];
 
 const ROW = {
@@ -235,6 +244,40 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
 
       {/* The active tool's own settings, under the tools they apply to */}
       <View style={ROW}>
+        <If when={tool() === "arrow"}>
+          <Each of={ARROW_PRESETS} key={(entry) => entry.id}>
+            {(entry) => (
+              <IconButton
+                icon={entry().icon}
+                label={entry().label}
+                active={arrowStyle() === entry().id}
+                onPress={() => arrowStyle.set(entry().id)}
+              />
+            )}
+          </Each>
+          <Divider />
+        </If>
+
+        <If when={tool() === "text"}>
+          <Input
+            value={textDraft()}
+            onChange={(event) => textDraft.set(event.value)}
+            placeholder="文字内容"
+            style={{
+              width: 176,
+              height: 34,
+              fontSize: 13,
+              color: "#E3E3E3",
+              placeholderColor: "#6B6F73",
+              backgroundColor: "#131314",
+              borderRadius: 8,
+              paddingLeft: 9,
+              paddingRight: 9,
+            }}
+          />
+          <Divider />
+        </If>
+
         <Each of={COLOURS} key={(value) => value}>
           {(value) => <Swatch value={value()} size={22} />}
         </Each>
@@ -277,41 +320,6 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           />
         </If>
       </View>
-
-      <If when={tool() === "text"}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingLeft: 12,
-            paddingRight: 10,
-            paddingTop: 5,
-            paddingBottom: 5,
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: "rgba(255,255,255,0.12)",
-            backgroundColor: "rgba(24,25,26,0.96)",
-            pointerEvents: "auto",
-          }}
-        >
-          <Text style={{ fontSize: 12, color: "#9AA0A6" }}>文字内容</Text>
-          <Input
-            value={textDraft()}
-            onChange={(event) => textDraft.set(event.value)}
-            style={{
-              width: 220,
-              height: 28,
-              fontSize: 13,
-              color: "#E3E3E3",
-              backgroundColor: "#131314",
-              borderRadius: 8,
-              paddingLeft: 8,
-              paddingRight: 8,
-            }}
-          />
-        </View>
-      </If>
     </View>
   );
 }

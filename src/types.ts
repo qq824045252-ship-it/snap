@@ -16,6 +16,12 @@ export interface Rect {
 
 export type Tool = "arrow" | "rect" | "ellipse" | "pen" | "highlight" | "step" | "text";
 
+/** How the arrow tool draws its line: plain, one head, or two. */
+export type ArrowHead = "line" | "arrow" | "double";
+
+/** The arrow tool's presets, each a common line-and-head combination. */
+export type ArrowStyle = "line" | "arrow" | "double" | "dashed" | "dashedArrow";
+
 export type Source = "sample" | "local" | "capture";
 
 /** One annotation, kept in image pixel space so zoom, pan and rotation never rewrite it. */
@@ -27,6 +33,10 @@ export interface Annotation {
   points: Pt[];
   text?: string;
   step?: number;
+  /** The arrow tool's head: none, one at the end, or one at each end. */
+  head?: ArrowHead;
+  /** Whether its line is dashed (the dashed arrow presets). */
+  dashed?: boolean;
 }
 
 /** One recognised line, in image pixels. */

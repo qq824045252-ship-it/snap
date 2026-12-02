@@ -61,6 +61,22 @@ function strokeColour(ctx: Ctx2D, annotation: Annotation) {
   ctx.fillStyle = annotation.color;
 }
 
+/** A filled arrow head at `at`, pointing along `angle`. */
+function drawHead(ctx: Ctx2D, at: Pt, angle: number, size: number) {
+  ctx.beginPath();
+  ctx.moveTo(at.x, at.y);
+  ctx.lineTo(
+    at.x - size * Math.cos(angle - Math.PI / 7),
+    at.y - size * Math.sin(angle - Math.PI / 7),
+  );
+  ctx.lineTo(
+    at.x - size * Math.cos(angle + Math.PI / 7),
+    at.y - size * Math.sin(angle + Math.PI / 7),
+  );
+  ctx.closePath();
+  ctx.fill();
+}
+
 /** Draws one annotation in image pixels, with `zoom` the image-to-screen scale. */
 export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
   const pts = a.points;
@@ -96,24 +112,19 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       break;
     }
     case "arrow": {
+      if (a.dashed) {
+        ctx.setLineDash([Math.max(5, lw * 2.6), Math.max(4, lw * 1.9)]);
+      }
       ctx.beginPath();
       ctx.moveTo(first.x, first.y);
       ctx.lineTo(last.x, last.y);
       ctx.stroke();
+      if (a.dashed) ctx.setLineDash([]);
+      const head = a.head ?? "arrow";
       const angle = Math.atan2(last.y - first.y, last.x - first.x);
-      const head = Math.max(lw * 3.2, 10 / zoom);
-      ctx.beginPath();
-      ctx.moveTo(last.x, last.y);
-      ctx.lineTo(
-        last.x - head * Math.cos(angle - Math.PI / 7),
-        last.y - head * Math.sin(angle - Math.PI / 7),
-      );
-      ctx.lineTo(
-        last.x - head * Math.cos(angle + Math.PI / 7),
-        last.y - head * Math.sin(angle + Math.PI / 7),
-      );
-      ctx.closePath();
-      ctx.fill();
+      const size = Math.max(lw * 3.2, 10 / zoom);
+      if (head !== "line") drawHead(ctx, last, angle, size);
+      if (head === "double") drawHead(ctx, first, angle + Math.PI, size);
       break;
     }
     case "pen": {
