@@ -1,4 +1,5 @@
-import { Canvas, Text, View, keymap, signal } from "nsh";
+import { Canvas, Text, View, effect, keymap, signal } from "nsh";
+import { GlobalShortcut } from "nsh/desktop";
 import type { Accessor, CanvasProps } from "nsh";
 import type { MouseEvent } from "nsh/types";
 import { cancelCapture, finishCapture } from "../io";
@@ -165,8 +166,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     };
   };
 
-  keymap.bind("escape", () => cancelCapture());
-  keymap.bind("enter", () => {
+  const confirmCapture = () => {
     const rect = customRect();
     if (rect && rect.width >= 4 && rect.height >= 4) {
       void finishCapture(rect, "viewer");
@@ -178,6 +178,21 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
       return;
     }
     void finishCapture(null, "viewer");
+  };
+
+  keymap.bind("escape", () => cancelCapture());
+  keymap.bind("enter", confirmCapture);
+
+  // The overlay can open while another app still owns the keyboard (the tray's
+  // hotkey), and Windows keeps the keyboard there: take Enter and Escape from
+  // the system too, so confirming and cancelling work without focusing first.
+  effect(() => {
+    void GlobalShortcut.register("enter", confirmCapture).catch(() => {});
+    void GlobalShortcut.register("escape", () => cancelCapture()).catch(() => {});
+    return () => {
+      GlobalShortcut.unregister("enter");
+      GlobalShortcut.unregister("escape");
+    };
   });
 
   const onMouseMove = (event: MouseEvent) => {
@@ -299,7 +314,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
           }}
         >
           <Text style={{ fontSize: 12, color: "#E3E3E3" }}>
-            单击自动截取高亮窗口 · 拖动自定义区域 · 右键/Esc 取消
+            单击自动截取高亮窗口 · 拖动自定义区域 · Enter 确认 · 右键/Esc 取消
           </Text>
           <Chip label="全屏截取" tone="solid" onPress={() => void finishCapture(null, "viewer")} />
           <Chip label="取消" tone="danger" onPress={cancelCapture} />

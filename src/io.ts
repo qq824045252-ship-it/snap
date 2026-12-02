@@ -357,11 +357,11 @@ export function cancelCapture() {
 let captureShortcutRegistered: string | null = null;
 
 /**
- * The keystrokes tried for the global screenshot hotkey, in order: Alt+Shift+A
+ * The keystrokes tried for the global screenshot hotkey, in order: Alt+A
  * unless another app holds it, then Ctrl+Shift+X.
  */
 const CAPTURE_SHORTCUTS = [
-  { shortcut: "alt+shift+a", label: "Alt+Shift+A" },
+  { shortcut: "alt+a", label: "Alt+A" },
   { shortcut: "mod+shift+x", label: "Ctrl+Shift+X" },
 ] as const;
 
@@ -383,7 +383,7 @@ export async function registerCaptureShortcut(): Promise<string> {
     }
   }
   if (!captureShortcutRegistered) {
-    notify("全局截图快捷键被其他程序占用（Alt+Shift+A / Ctrl+Shift+X）", "error");
+    notify("全局截图快捷键被其他程序占用（Alt+A / Ctrl+Shift+X）", "error");
   }
   return captureShortcutRegistered;
 }
@@ -556,26 +556,6 @@ export async function copyImage() {
     notify("已复制图像到剪贴板", "success");
   } catch (error) {
     notify(error instanceof Error ? error.message : "复制失败", "error");
-  }
-}
-
-/** Opens the clipboard image, if it holds one. */
-export async function pasteImage() {
-  try {
-    const image = await Clipboard.readImage();
-    if (!image) {
-      notify("剪贴板里没有图片", "info");
-      return;
-    }
-    addImages([{ name: `paste_${stamp()}.png`, src: image.url, width: image.size.width, height: image.size.height }]);
-    if (galleryFilter() === "folders" || galleryFilter() === "capture") {
-      galleryFilter.set("images");
-    }
-    view.set("viewer");
-    ocrMode.set(false);
-    notify("已粘贴剪贴板图片", "success");
-  } catch (error) {
-    notify(error instanceof Error ? error.message : "粘贴失败", "error");
   }
 }
 

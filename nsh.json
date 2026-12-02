@@ -3,6 +3,8 @@
   "id": "dev.nshsnap.desktop",
   "version": "0.1.0",
   "build": 1,
+  "icon": "assets/icon.png",
+  "singleInstance": true,
   "dependencies": {
     "nshsnap-native": {
       "path": "ext/nshsnap-native"

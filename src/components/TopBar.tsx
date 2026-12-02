@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import { captureScreen, pasteImage } from "../io";
+import { captureScreen } from "../io";
 import { activeItem, ocrMode, view } from "../state";
 import { Chip } from "./Chip";
 
@@ -94,9 +94,8 @@ export function TopBar() {
         <ModeTab id="annotate" label="标注" />
       </View>
 
-      {/* Zone 3: Primary capture action + quick clipboard paste */}
+      {/* Zone 3: Primary capture action */}
       <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
-        <Chip label="粘贴" tone="ghost" onPress={() => void pasteImage()} />
         <Chip label="截图" tone="primary" onPress={() => void captureScreen()} />
       </View>
     </View>

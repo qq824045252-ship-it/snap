@@ -238,6 +238,12 @@ function Root() {
             movable={false}
             closeOnEscape
             onClosePress={cancelCapture}
+            ref={(win) => {
+              // Opened from the tray's hotkey, the overlay shows while another
+              // app still has the keyboard: take it, so Enter confirms and Esc
+              // cancels instead of going to the app underneath.
+              setTimeout(() => win.focus(), 60);
+            }}
           >
             <CaptureOverlay session={session} />
           </Window>

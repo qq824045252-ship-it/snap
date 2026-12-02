@@ -28,6 +28,33 @@ native\run.cmd -WindowSize 1440x900 -Trace
 target\debug\nsh-app-nshsnap-native-windows-host.exe --bundle .nsh\out\bundle.nshc --name nshsnap --app-id dev.nshsnap.desktop
 ```
 
+### 让 nsh 自己也用官方 cargo
+
+`nsh` 会拿 PATH 上的 `cargo`（本机是 fork）去编宿主，于是报 E0463。把 rustup 工具链的 bin
+目录放到 PATH 最前面，`nsh` 就拿到官方 cargo，`test` / `build` / `package` 都正常：
+
+```powershell
+$env:PATH = "$(Split-Path (rustup which cargo));$env:PATH"
+nsh test                          # 4 个用例（3 个界面 + 内嵌模型那条 Rust 测试）
+nsh build -o .nsh\out             # 增量约 1 秒
+nsh package --target windows -o .nsh\dist
+```
+
+`nsh run` 仍然别用：它会先起 dev server 再编自己的宿主并失败退出（见下面的警告），跑窗口还是 `run.cmd`。
+
+### 打一个带图标、单实例的包
+
+`nsh package --target windows` 用预编译 runtime，把 `nsh.json` 的 `icon` 嵌进 exe：
+
+```bat
+:: 产物：.nsh\dist\nshsnap\nshsnap.exe（图标已嵌）+ .nsh\dist\nshsnap\nsh\{bundle.nshc,app.json,icon.ico}
+nsh package --target windows -o .nsh\dist
+```
+
+`singleInstance` 是 `nsh-windows-app` 从 `app.json` 读的，而 `nsh build` 只往 `app.json` 里写 `id`，
+所以**只有打包后的 exe 才有单实例**；`run.cmd` 跑的开发宿主（`nsh-windows-host`）没有这个逻辑，
+重复启动会开第二个进程。要验证/使用单实例，就跑 `.nsh\dist\nshsnap\nshsnap.exe`。
+
 想回到 nsh 官方流程就是下面这条，本机目前跑不通，原因见下面的警告：
 
 ```bash
@@ -78,7 +105,18 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 - 截屏：点「截图」时主窗口先隐藏，`xcap` 抓主显示器的同时枚举桌面上可见窗口
   （按 Z 序、排除自己与桌面外壳、按 DPI 折算成截屏像素坐标），然后在无边框全屏覆层里选：
   悬停高亮窗口、单击一步截取，或拖出自定义区域后从底部确认条选「完成截图 / 截图并标注」；
-   Esc 或右键取消。结果进「截图」分组。全局快捷键 `Alt+A` 等同于点「截图」（应用在后台也生效）。
+   `Enter` 确认当前选区（没有选区就整屏），`Esc` 或右键取消。结果进「截图」分组。
+- 全局截图快捷键：`Alt+A` 等同于点「截图」，应用在后台、窗口藏在托盘里也生效；若被别的
+  软件占用，启动时自动回退到 `Ctrl+Shift+X`，两个都被占用就在托盘菜单里提示。从托盘快捷键唤起时
+  窗口本来就是隐藏的，按 Esc 取消不会把主窗口弹出来打断手上的活。
+  Windows 在前台锁下不让后台进程抢键盘，所以覆层打开期间 `Enter` / `Esc` 也临时注册成全局快捷键，
+  关掉覆层后立刻注销——不然你会看见覆层却没焦点，按什么都没反应。
+- 后台常驻：点主窗口的 `×` 只是隐藏到系统托盘（`Application.setQuitMode("explicit")`），已加载的
+  `oar-ocr` 引擎和图库都留在内存里，再唤出是秒开；真正退出要走托盘菜单的「退出 nshsnap」。
+  托盘图标（`assets/tray.svg`，SVG 模板，跟随 Windows / macOS 深浅色任务栏）左键唤出并聚焦主窗口，
+  右键菜单是「自定义截图 / 显示主窗口 / 开机自启动（勾选）/ 退出」。`nsh.json` 的
+  `"singleInstance": true` 让重复启动只唤起已在跑的那个实例，不开第二个进程。
+- 应用图标：`"icon": "assets/icon.png"`（1024² PNG），exe、任务栏和 Alt-Tab 用它。
 - 导出：PNG 写入 `~/Pictures/nshsnap/`，OCR 文本写入同名 `.txt`，图像或文字可进剪贴板。
 
 ## OCR 模型怎么进来
@@ -132,7 +170,12 @@ cd native/ext/nshsnap-native && cargo test --offline --lib
 
 - 窗口打开，图库两张示例图，选中即适应窗口（68%）。
 - 保存 PNG 落盘成功：`~/Pictures/nshsnap/studio_desk_nshsnap_20261201-154927.png`，PNG 头合法、尺寸 1376×768 与原图一致。
-- `nsh test`：测试文件已改写为本应用的断言，但完整跑通尚未确认（见根目录 `RUN_NOTES.md`）。
+- `nsh test`：4 个用例全过（3 个界面断言 + 内嵌模型那条 Rust 测试）。前提见上面「让 nsh 自己也用官方 cargo」。
+- 托盘常驻（2026-12-02 实测）：点 `×` 后主窗口 `IsWindowVisible=false`、进程仍在；再启动第二次只起一个进程。
+- 全局快捷键：`Alt+A` 被应用持有（`RegisterHotKey` 返回 `ERROR_HOTKEY_ALREADY_REGISTERED` 证明），
+  隐身态按 `Alt+A` 能弹出 0,0–2560×1440 的全屏覆层，主窗口保持隐藏。
+- 单实例与图标（`nsh package --target windows` 打出来的 `shsnap.exe`）：第二次启动 5 秒内自行退出、
+  第一个实例的主窗口被唤出；exe / 任务栏图标是 `assets/icon.png` 那一版。
 
 > [!NOTE]
 > 更早的记录里有一条「整图 OCR 跑通，`ocrs` 返回结果」，那是旧实现（`ocrs` + `.rten`）的结论。
