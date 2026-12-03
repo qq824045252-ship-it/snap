@@ -217,6 +217,18 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         <Divider />
 
         <IconButton
+          icon="annotate"
+          label="去标注"
+          disabled={props.busy}
+          onPress={props.onAnnotate}
+        />
+        <IconButton
+          icon="reselect"
+          label="重选"
+          disabled={props.busy}
+          onPress={props.onReselect}
+        />
+        <IconButton
           icon="ocr"
           label="框选 OCR"
           active={props.ocrActive}
@@ -236,18 +248,6 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           tone="primary"
           disabled={props.busy}
           onPress={props.onSave}
-        />
-        <IconButton
-          icon="annotate"
-          label="去标注"
-          disabled={props.busy}
-          onPress={props.onAnnotate}
-        />
-        <IconButton
-          icon="reselect"
-          label="重选"
-          disabled={props.busy}
-          onPress={props.onReselect}
         />
         <IconButton
           icon="cancel"
