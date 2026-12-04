@@ -1,4 +1,4 @@
-import { ScrollShot } from "nshsnap-native";
+import { Screen, ScrollShot } from "nshsnap-native";
 import { clampRect, finishScrollCapture, savePngDataUrl } from "./io";
 import {
   captureSession,
@@ -101,6 +101,8 @@ export async function runScrollShot(
 
   // Close the frozen screenshot overlay completely before grabbing live desktop frames.
   captureSession.set(null);
+  // The overlay is gone: the full-screen frame in Rust's slot goes with it.
+  void Screen.release();
   await sleep(HIDE_MS);
 
   try {

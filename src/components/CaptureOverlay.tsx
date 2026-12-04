@@ -241,7 +241,6 @@ function drawOverlay(
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(badgeText, badgeX + 10, badgeY + badgeH / 2);
-  ctx.restore();
 }
 
 type Drag =

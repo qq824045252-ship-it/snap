@@ -13,6 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 base64 = "0.22"
 xcap = "0.9"
 rfd = "0.15"
+serde_json = "1"
 # No `auto-download`: the PP-OCRv6 Small models and the character dictionary are
 # embedded from ./models with `include_bytes!`/`include_str!`, so recognising
 # never reaches the network and never reads a model file at runtime.
@@ -25,7 +26,6 @@ oar-ocr = { version = "0.11" }
 # The overlay draws the captured frame with Direct2D through this crate's
 # `NativeComponent`, so the 2560×1440 pixels never become a PNG data URL.
 nsh-platform-windows = "0.7.2"
-serde_json = "1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

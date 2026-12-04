@@ -145,6 +145,32 @@ fn oar_engine() -> Result<&'static OAROCR, String> {
         .map_err(Clone::clone)
 }
 
+/// One recognised line, in the pixels of the image the engine was given.
+struct OcrLine {
+    text: String,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+fn lines_json(lines: &[OcrLine]) -> String {
+    lines
+        .iter()
+        .map(|line| {
+            format!(
+                "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"width\":{:.1},\"height\":{:.1}}}",
+                json_escape(&line.text),
+                line.x,
+                line.y,
+                line.width,
+                line.height
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn recognize_inner(png_base64: &str) -> Result<String, String> {
     let payload = png_base64
         .split_once("base64,")
@@ -152,7 +178,10 @@ fn recognize_inner(png_base64: &str) -> Result<String, String> {
         .unwrap_or(png_base64);
     let bytes = BASE64.decode(payload.trim()).map_err(|e| e.to_string())?;
     let image = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-    let rgb = image.to_rgb8();
+    Ok(lines_json(&recognize_rgb(image.to_rgb8())?))
+}
+
+fn recognize_rgb(rgb: image::RgbImage) -> Result<Vec<OcrLine>, String> {
     let (width, height) = rgb.dimensions();
     if width == 0 || height == 0 {
         return Err("empty region".to_owned());
@@ -161,10 +190,10 @@ fn recognize_inner(png_base64: &str) -> Result<String, String> {
     let engine = oar_engine()?;
     let results = engine.predict(vec![rgb]).map_err(|e| e.to_string())?;
     let Some(result) = results.first() else {
-        return Ok(String::new());
+        return Ok(Vec::new());
     };
 
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<OcrLine> = Vec::new();
     for region in &result.text_regions {
         let Some(text) = region.text.as_deref().map(str::trim) else {
             continue;
@@ -177,16 +206,15 @@ fn recognize_inner(png_base64: &str) -> Result<String, String> {
         let min_y = bbox.y_min();
         let box_w = (bbox.x_max() - min_x).max(4.0);
         let box_h = (bbox.y_max() - min_y).max(6.0);
-        out.push(format!(
-            "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"width\":{:.1},\"height\":{:.1}}}",
-            json_escape(text),
-            min_x,
-            min_y,
-            box_w,
-            box_h
-        ));
+        out.push(OcrLine {
+            text: text.to_owned(),
+            x: min_x,
+            y: min_y,
+            width: box_w,
+            height: box_h,
+        });
     }
-    Ok(out.join(","))
+    Ok(out)
 }
 
 /// The screen, captured once when it is asked for: nothing runs in the
@@ -225,6 +253,42 @@ impl Screen {
         match crop_inner(&args) {
             Ok(json) => json,
             Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
+        }
+    }
+
+    /// Reads the text of `(x, y, width, height)` of the current capture, straight
+    /// from the frame slot: the region is scaled and padded for the engine here,
+    /// with no PNG and no trip through the UI. Answers like [`Ocr::recognize`],
+    /// with coordinates in the screen's own pixels:
+    /// `{"ok":true,"lines":[{"text","x","y","width","height"}]}`.
+    pub async fn ocr(x: i32, y: i32, width: u32, height: u32) -> String {
+        let Some(frame) = capture::latest() else {
+            return "{\"ok\":false,\"error\":\"没有正在处理的截图\"}".to_owned();
+        };
+        let input = capture::ocr_region(&frame, x, y, width, height);
+        match recognize_rgb(input.image) {
+            Ok(lines) => {
+                // Undo the padding and the upscale, then move to the screen's own
+                // coordinates: the overlay draws from the capture's pixels.
+                let mapped: Vec<OcrLine> = lines
+                    .into_iter()
+                    .map(|line| {
+                        let x = (line.x - input.pad) / input.scale + x as f32;
+                        let y = (line.y - input.pad) / input.scale + y as f32;
+                        OcrLine {
+                            text: line.text,
+                            x,
+                            y,
+                            width: line.width / input.scale,
+                            height: line.height / input.scale,
+                        }
+                    })
+                    .collect();
+                format!("{{\"ok\":true,\"lines\":[{}]}}", lines_json(&mapped))
+            }
+            Err(message) => {
+                format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message))
+            }
         }
     }
 

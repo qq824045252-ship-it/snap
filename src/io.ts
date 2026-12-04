@@ -742,8 +742,10 @@ export async function finishCapture(
     const area = rect
       ? clampRect(rect, session.width, session.height)
       : { x: 0, y: 0, width: session.width, height: session.height };
-    // Rust cuts the shot out of the frame it kept and blends the marks in.
-    const composed = await cropCapture(session, area, annotations);
+    // Rust cuts the shot out of the frame it kept. The marks stay vectors here:
+    // the gallery and the 标注 page draw them again over a clean picture, so
+    // baking them in would show each one twice and make undo a no-op.
+    const composed = await cropCapture(session, area, []);
     const finalDataUrl = composed.dataUrl;
     const finalW = composed.width;
     const finalH = composed.height;

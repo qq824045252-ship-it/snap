@@ -125,3 +125,103 @@ pub(crate) fn premultiplied_bgra(frame: &Frame) -> Vec<u8> {
     }
     out
 }
+
+/// The smallest side the OCR engine reads well; anything smaller is scaled up.
+const OCR_MIN_SIDE: f32 = 96.0;
+/// The largest side the engine accepts.
+const OCR_MAX_SIDE: f32 = 4096.0;
+
+/// What the engine is given for one region, and how to read its answers back.
+pub(crate) struct OcrInput {
+    pub(crate) image: image::RgbImage,
+    /// Margin in the prepared image, in its pixels.
+    pub(crate) pad: f32,
+    /// How much the region was scaled up.
+    pub(crate) scale: f32,
+}
+
+/// A region of the capture prepared for the OCR engine the way the app always
+/// did it in JS: small regions are scaled up (a single line of small text, up to
+/// 4×), a large one is left at 1:1, and the result is padded on a dark margin so
+/// text touching the edge is not clipped. Nothing is encoded on the way: the
+/// pixels go from this frame straight into `predict`.
+pub(crate) fn ocr_region(frame: &Frame, x: i32, y: i32, width: u32, height: u32) -> OcrInput {
+    let crop = image::DynamicImage::ImageRgba8(crop(frame, x, y, width, height)).to_rgb8();
+    let (width, height) = crop.dimensions();
+    let short_side = width.min(height) as f32;
+    let long_side = width.max(height) as f32;
+
+    let mut scale = 2.0f32;
+    if short_side < OCR_MIN_SIDE {
+        scale = (OCR_MIN_SIDE / short_side.max(1.0)).clamp(2.0, 4.0);
+    }
+    if short_side >= 900.0 && long_side >= 1600.0 {
+        scale = 1.0;
+    }
+    let scale = scale
+        .clamp(1.0, 4.0)
+        .min(OCR_MAX_SIDE / long_side.max(1.0))
+        .max(1.0);
+
+    // A small margin keeps text that touches the crop edge from being clipped away.
+    let pad = (8.0 * scale).round().max(6.0) as u32;
+    let content_width = ((width as f32 * scale).round() as u32).max(1);
+    let content_height = ((height as f32 * scale).round() as u32).max(1);
+    let out_width = (content_width + pad * 2).min(OCR_MAX_SIDE as u32);
+    let out_height = (content_height + pad * 2).min(OCR_MAX_SIDE as u32);
+
+    let content = image::imageops::resize(&crop, content_width, content_height, image::imageops::FilterType::Triangle);
+    let mut canvas = image::RgbImage::from_pixel(out_width, out_height, image::Rgb([19, 19, 20]));
+    image::imageops::overlay(&mut canvas, &content, i64::from(pad), i64::from(pad));
+    OcrInput {
+        image: canvas,
+        pad: pad as f32,
+        scale,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(width: u32, height: u32) -> Frame {
+        Frame {
+            id: 1,
+            width,
+            height,
+            rgba: RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255])),
+        }
+    }
+
+    /// A single line of small text is scaled up and padded, the way the JS side
+    /// used to prepare it; the margin is twice the pad on each axis.
+    #[test]
+    fn small_regions_are_scaled_up_and_padded() {
+        let input = ocr_region(&frame(64, 24), 0, 0, 64, 24);
+        assert!(input.scale > 1.0, "small region kept scale {}", input.scale);
+        let (width, height) = input.image.dimensions();
+        assert_eq!(
+            width,
+            (64.0 * input.scale).round() as u32 + input.pad as u32 * 2
+        );
+        assert_eq!(
+            height,
+            (24.0 * input.scale).round() as u32 + input.pad as u32 * 2
+        );
+        assert!(width <= OCR_MAX_SIDE as u32);
+    }
+
+    /// A picture-sized region is read at 1:1: upscaling it would only cost time.
+    #[test]
+    fn large_regions_stay_at_one() {
+        let input = ocr_region(&frame(1600, 1000), 0, 0, 1600, 1000);
+        assert_eq!(input.scale, 1.0);
+    }
+
+    /// Nothing is premultiplied into a colour of its own when the alpha is opaque.
+    #[test]
+    fn opaque_pixels_become_bgra_unchanged() {
+        let bgra = premultiplied_bgra(&frame(2, 1));
+        assert_eq!(&bgra[0..4], &[30, 20, 10, 255]);
+    }
+}

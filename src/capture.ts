@@ -1,6 +1,6 @@
-import { Ocr } from "nshsnap-native";
+import { Screen } from "nshsnap-native";
 import { copyPngToClipboard, rememberCapture, savePngDataUrl } from "./io";
-import { cropCapture } from "./region";
+import { clampRect, cropCapture } from "./region";
 import type { Annotation, CaptureSession, Rect } from "./types";
 
 /** The selected pixels of a capture, annotations included, as a PNG. */
@@ -36,10 +36,11 @@ export async function ocrCapture(
   rect: Rect,
   onStage?: (statusText: string) => void,
 ): Promise<{ text: string; lineCount: number }> {
+  const area = clampRect(rect, session.width, session.height);
   onStage?.("准备本地 OCR…");
-  const shot = await cropCapture(session, rect);
-  onStage?.("本地识别中…");
-  const raw = await Ocr.recognize(shot.dataUrl);
+  // Rust reads the region straight from the frame it kept: it scales and pads it
+  // the way small selections need, with no PNG and no trip through the UI.
+  const raw = await Screen.ocr(area.x, area.y, area.width, area.height);
   const parsed = JSON.parse(raw) as
     | { ok: true; lines: { text: string }[] }
     | { ok: false; error: string };
