@@ -2,6 +2,7 @@ import { effect, keymap, mount, signal, Text, View } from "nsh";
 import { Application, Tray, Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
 import { CaptureOverlay } from "./src/components/CaptureOverlay";
+import { ScrollShotOverlay } from "./src/components/ScrollShotOverlay";
 import { Gallery } from "./src/components/Gallery";
 import { Stage } from "./src/components/Stage";
 import { AnnotateDock, ViewerDock } from "./src/components/Toolbar";
@@ -19,7 +20,7 @@ import {
   savePng,
   showMainWindow,
 } from "./src/io";
-import { captureSession, notify, redo, scrollShotStatus, step, toast, undo, view } from "./src/state";
+import { captureSession, notify, redo, scrollShotSession, scrollShotStatus, step, toast, undo, view } from "./src/state";
 
 const launchAtLogin = signal(false);
 /** The keystroke the system took for the global screenshot hotkey; empty until it knows. */
@@ -275,6 +276,26 @@ function Root() {
             }}
           >
             <CaptureOverlay session={session} />
+          </Window>
+        )}
+      </If>
+      <If when={scrollShotSession()}>
+        {(session) => (
+          <Window
+            id="scrollshot"
+            title="nshsnap 长截图"
+            kind="normal"
+            frame="none"
+            defaultSize={{ width: session().panelWidth, height: session().panelHeight }}
+            defaultPosition={{ x: session().barX, y: session().barY }}
+            level="aboveDock"
+            taskbar={false}
+            resizable={false}
+            movable={true}
+            focusable={false}
+            activate={false}
+          >
+            <ScrollShotOverlay session={session} />
           </Window>
         )}
       </If>

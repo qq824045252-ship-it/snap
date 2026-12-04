@@ -1,23 +1,35 @@
-import { GlobalShortcut, Window } from "nsh/desktop";
 import { ScrollShot } from "nshsnap-native";
 import { clampRect, finishScrollCapture, savePngDataUrl } from "./io";
-import { scrollShotActive, scrollShotStatus, setScrollShotStop } from "./state";
+import {
+  captureSession,
+  notify,
+  scrollShotActive,
+  scrollShotSession,
+  scrollShotStatus,
+  setScrollShotActions,
+} from "./state";
 import type { CaptureSession, Rect } from "./types";
 
-/** How long the tool bar shows what is about to happen before it steps aside. */
-const HINT_MS = 900;
-/** The overlay needs this long to leave the screen before the first frame. */
-const HIDE_MS = 350;
-/** How often the region is looked at while the content is being scrolled. */
-const POLL_MS = 90;
-/** The most frames one shot takes. */
-const FRAME_CAP = 400;
-/** Frames that do not line up before anything joined: the base is not the screen. */
-const REBASE_MISSES = 3;
+/** Wait for the static full-screen capture overlay to leave the desktop before sampling. */
+const HIDE_MS = 220;
+/** Fast region-only polling interval while the user scrolls by hand. */
+const POLL_MS = 65;
+/** Consecutive unmatched frames before showing the "scrolled too fast" hint. */
+const WARN_MISSES = 3;
+
+export const SCROLL_PANEL_WIDTH = 236;
+export const SCROLL_PANEL_MIN_HEIGHT = 280;
+export const SCROLL_PANEL_MAX_HEIGHT = 540;
 
 interface ShotReply {
   ok: boolean;
   error?: string;
+}
+
+interface BeginReply extends ShotReply {
+  width: number;
+  height: number;
+  preview?: string;
 }
 
 interface StepReply extends ShotReply {
@@ -26,8 +38,9 @@ interface StepReply extends ShotReply {
   height: number;
   width: number;
   frames: number;
-  ratio: number;
+  err: number;
   evidence: number;
+  preview?: string;
 }
 
 interface FinishReply extends ShotReply {
@@ -50,106 +63,157 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface PanelPlacement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /**
- * Takes a long screenshot of `rect` while the user scrolls the content by hand.
- *
- * The tool bar says what is about to happen, then steps off the screen so the
- * content can be scrolled with the real wheel: nothing is scrolled for the user,
- * because a client may ignore synthetic input and a page may open at either end.
- * Frames of the region are taken as the scrolling goes on and the native side
- * joins the new rows into one picture.
- *
- * Nothing ends it on its own: no pause, no timeout, no limit closes the shot
- * behind the user's back. Escape — registered only for the run — or the capture
- * hotkey pressed again is what says "stop here", and the rows joined so far are
- * kept. A shot that never moved keeps its one frame and says so.
+ * Manual long screenshot with a WeChat-style live preview side panel parked
+ * outside the selected region so mouse wheel and clicks go straight to the
+ * underlying window.
  */
-export async function runScrollShot(session: CaptureSession, rect: Rect): Promise<void> {
-  const overlay = Window.get("capture");
+export async function runScrollShot(
+  session: CaptureSession,
+  rect: Rect,
+  panel?: PanelPlacement,
+): Promise<void> {
   const area = clampRect(rect, session.width, session.height);
-  let stopped = false;
-  let escapeRegistered = false;
-  const stop = () => {
-    stopped = true;
+  const barX = Math.max(8, Math.round(panel?.x ?? area.x + area.width + 12));
+  const barY = Math.max(8, Math.round(panel?.y ?? area.y));
+  const panelWidth = Math.round(panel?.width ?? SCROLL_PANEL_WIDTH);
+  const panelHeight = Math.round(panel?.height ?? 420);
+  let mode: "running" | "finish" | "cancel" = "running";
+
+  const stopAndFinish = () => {
+    if (mode === "running") mode = "finish";
+  };
+  const stopAndCancel = () => {
+    if (mode === "running") mode = "cancel";
   };
 
-  setScrollShotStop(stop);
+  setScrollShotActions(stopAndFinish, stopAndCancel);
   scrollShotActive.set(true);
-  scrollShotStatus.set("长截图：滚动内容 · 按 Esc 结束");
-  void ScrollShot.note(`enter ${area.x},${area.y} ${area.width}x${area.height}`);
+  scrollShotStatus.set("长截图：请滚动内容 · 点「完成」结束");
+  void ScrollShot.note(`enter ${area.x},${area.y} ${area.width}x${area.height} panel=${barX},${barY} ${panelWidth}x${panelHeight}`);
+
+  // Close the frozen screenshot overlay completely before grabbing live desktop frames.
+  captureSession.set(null);
+  await sleep(HIDE_MS);
+
   try {
-    try {
-      escapeRegistered = await GlobalShortcut.register("escape", stop);
-    } catch {
-      // A system without a free Escape: the shot still ends on its own.
-      escapeRegistered = false;
-    }
-
-    // The overlay covers the desktop and the capture reads the desktop, so it has
-    // to be off the screen rather than painted over; the hint above is shown for
-    // a moment first, since the tool bar goes with it.
-    await sleep(HINT_MS);
-    overlay?.hide();
-    void ScrollShot.note(`hidden overlay=${overlay ? "yes" : "no"}`);
-    await sleep(HIDE_MS);
-
-    const begun = parse<ShotReply & { width: number; height: number }>(
+    const begun = parse<BeginReply>(
       await ScrollShot.begin(area.x, area.y, area.width, area.height),
     );
     if (!begun.ok) throw new Error(begun.error ?? "无法开始长截图");
-
-    let frames = 1;
-    let height = begun.height;
-    let segments = 0;
-    let misses = 0;
     void ScrollShot.note(`began ${begun.width}x${begun.height}`);
 
-    // Only the user ends this. The overlay is off the screen and nothing here
-    // decides that a pause means "done": a pause is just a pause. Escape, or the
-    // capture hotkey pressed again, keeps the rows joined so far and ends it.
-    while (!stopped) {
+    let segments = 0;
+    let height = begun.height;
+    let preview = begun.preview ?? "";
+    let consecutiveMisses = 0;
+
+    // Show the side live preview panel outside the capture area.
+    scrollShotSession.set({
+      area,
+      screenWidth: session.width,
+      screenHeight: session.height,
+      barX,
+      barY,
+      panelWidth,
+      panelHeight,
+      preview,
+      segments: 0,
+      height,
+      warning: null,
+      limitReached: false,
+    });
+
+    while (mode === "running") {
       const step = parse<StepReply>(await ScrollShot.step());
       if (!step.ok) throw new Error(step.error ?? "长截图取帧失败");
-      frames = step.frames;
       height = step.height;
 
       if (step.state === "advanced") {
         segments += 1;
-        misses = 0;
-        scrollShotStatus.set(`长截图 · 已拼接 ${segments} 段 · ${height}px · 按 Esc 结束`);
+        consecutiveMisses = 0;
+        if (step.preview) preview = step.preview;
+        const msg = `长截图 · 已拼接 ${segments} 段 · ${height}px`;
+        scrollShotStatus.set(msg);
+        scrollShotSession.set({
+          area,
+          screenWidth: session.width,
+          screenHeight: session.height,
+          barX,
+          barY,
+          panelWidth,
+          panelHeight,
+          preview,
+          segments,
+          height,
+          warning: null,
+          limitReached: false,
+        });
       } else if (step.state === "nomatch") {
-        if (frames < 40) {
+        consecutiveMisses += 1;
+        if (consecutiveMisses <= 6) {
           void ScrollShot.note(
-            `nomatch frames=${frames} ratio=${step.ratio} evidence=${step.evidence}`,
+            `nomatch seg=${segments} err=${step.err} evidence=${step.evidence}`,
           );
         }
-        // Before anything joined, frames that do not line up mean the first one
-        // caught the overlay on its way out: take the region as it is now as the
-        // base, instead of comparing against a frame that is no longer there.
-        if (segments === 0) {
-          misses += 1;
-          if (misses >= REBASE_MISSES) {
-            misses = 0;
-            frames = 1;
-            const again = parse<ShotReply & { width: number; height: number }>(
-              await ScrollShot.begin(area.x, area.y, area.width, area.height),
-            );
-            if (!again.ok) throw new Error(again.error ?? "无法开始长截图");
-            void ScrollShot.note(`rebased ${again.width}x${again.height}`);
-          }
+        if (consecutiveMisses >= WARN_MISSES) {
+          scrollShotSession.set({
+            area,
+            screenWidth: session.width,
+            screenHeight: session.height,
+            barX,
+            barY,
+            panelWidth,
+            panelHeight,
+            preview,
+            segments,
+            height,
+            warning: "滚太快了，请稍回滚一点",
+            limitReached: false,
+          });
         }
-      }
-
-      if (frames >= FRAME_CAP) {
-        // Keep the picture, then wait for the key without taking more frames.
-        scrollShotStatus.set(`长截图 · 已拼接 ${segments} 段 · 到上限了 · 按 Esc 结束`);
-        while (!stopped) await sleep(POLL_MS);
+      } else if (step.state === "limit") {
+        scrollShotStatus.set(`长截图 · 已达最大高度 (${height}px) · 请点「完成」`);
+        scrollShotSession.set({
+          area,
+          screenWidth: session.width,
+          screenHeight: session.height,
+          barX,
+          barY,
+          panelWidth,
+          panelHeight,
+          preview,
+          segments,
+          height,
+          warning: null,
+          limitReached: true,
+        });
+        while (mode === "running") {
+          await sleep(POLL_MS);
+        }
         break;
       }
+
       await sleep(POLL_MS);
     }
-    void ScrollShot.note(`end segments=${segments} frames=${frames} height=${height}`);
 
+    scrollShotSession.set(null);
+
+    if (mode === "cancel") {
+      void ScrollShot.note(`cancelled segments=${segments} height=${height}`);
+      await ScrollShot.abort();
+      notify("已取消长截图", "info");
+      return;
+    }
+
+    void ScrollShot.note(`finish segments=${segments} height=${height}`);
     const shot = parse<FinishReply>(await ScrollShot.finish());
     if (!shot.ok || !shot.dataUrl) throw new Error(shot.error ?? "长截图合成失败");
 
@@ -164,25 +228,20 @@ export async function runScrollShot(session: CaptureSession, rect: Rect): Promis
       path,
     );
   } catch (error) {
-    void ScrollShot.note(`error ${error instanceof Error ? error.message : String(error)}`);
-    // Whatever went wrong, the overlay comes back so the shot can be retried.
-    if (overlay) overlay.show();
+    const message = error instanceof Error ? error.message : String(error);
+    void ScrollShot.note(`error ${message}`);
+    scrollShotSession.set(null);
     try {
       await ScrollShot.abort();
     } catch {
-      // Nothing left to drop.
+      // Ignore cleanup failure.
     }
+    notify(`长截图失败：${message}`, "error");
     throw error;
   } finally {
-    if (escapeRegistered) {
-      try {
-        GlobalShortcut.unregister("escape");
-      } catch {
-        // Registered and already gone.
-      }
-    }
-    setScrollShotStop(null);
+    setScrollShotActions(null, null);
     scrollShotActive.set(false);
     scrollShotStatus.set(null);
+    scrollShotSession.set(null);
   }
 }

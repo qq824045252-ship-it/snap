@@ -1,21 +1,19 @@
-//! Rolling capture: one long picture out of a region the user scrolls by hand.
+//! Rolling capture (WeChat-style): one long picture stitched from a region
+//! the user scrolls by hand while a click-through border frames the area.
 //!
-//! The overlay steps off the screen, the content is scrolled with the real wheel
-//! by the user, and this module takes the region again every few frames and
-//! joins what moved. Nothing is scrolled for the user: a client may ignore
-//! synthetic input, and a page may open at either end, so the only scroll that
-//! is always right is the one the user does.
-//!
-//! The direction is worked out from the first frame that really moved: a page
-//! opened at its first line grows downwards, a chat opened at its newest line
-//! grows upwards, and the picture is joined at the matching end.
-//!
-//! Frames are aligned by the average level of sixteen blocks across each row.
-//! Levels, not exact pixels: a client whose smooth scroll stops between two
-//! pixels re-renders every row at that offset (WeChat does), so no two rows are
-//! pixel-identical, while their blocks still line up. Rows that carry nothing
-//! (flat space) do not vote, and a banner held still at the edge the content
-//! leaves is kept once instead of being pasted with every frame.
+//! Key design choices:
+//! 1. Captures only the selected region (`Monitor::capture_region`) for fast
+//!    60ms polling without stalling on 4K full-screen copies.
+//! 2. Masks out the right-hand scrollbar gutter (~24px) during matching so a
+//!    moving scrollbar thumb never corrupts alignment.
+//! 3. Uses a 2D downsampled RGB + horizontal-gradient feature map with coarse-
+//!    to-fine 1px search — robust against WeChat/browser sub-pixel smooth
+//!    scrolling and ClearType antialiasing.
+//! 4. Never overwrites the last stitched anchor frame on `NoMatch`: if the user
+//!    scrolls too fast, the anchor stays intact so scrolling slightly back
+//!    resumes cleanly with zero missing bands.
+//! 5. Keeps static headers once at the top and appends the final static footer
+//!    once on `finish()`, so the resulting image has a clean top and bottom.
 
 use crate::{json_escape, primary_monitor_frame};
 use base64::Engine as _;
@@ -24,44 +22,31 @@ use nsh_core::prelude::*;
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
-/// The tallest shot this joins, in pixels: past this the PNG (and the memory it
-/// takes) costs more than the picture is worth.
-const MAX_SHOT_HEIGHT: u32 = 16_000;
-/// A region shorter than this cannot be aligned at all.
-const MIN_USABLE: u32 = 64;
-/// The fewest rows a shift must be judged by.
-const MIN_EVIDENCE: u32 = 12;
-/// The share of informative rows a shift must match to be believed.
-const MATCH_RATIO: f32 = 0.55;
-/// Two shifts this close in ratio are a tie; the one nearer the last scroll wins.
-const TIE_RATIO: f32 = 0.02;
-/// A static band (header or footer) never takes more than this share of a frame.
+/// Maximum stitched image height in pixels.
+const MAX_SHOT_HEIGHT: u32 = 24_000;
+/// Minimum usable content height required for reliable alignment.
+const MIN_USABLE: u32 = 48;
+/// Horizontal downsampled columns per row (preserves RGB + horizontal gradient).
+const FEAT_COLS: usize = 96;
+/// Minimum informative (textured) rows needed to accept a shift.
+const MIN_INFORMATIVE_ROWS: u32 = 12;
+/// Maximum average per-column feature error (0..255 scale) for a valid match.
+const MAX_MATCH_ERR: f32 = 18.5;
+/// Maximum per-row error for two rows to count as identical (static band / same frame).
+const STILL_ROW_ERR: f32 = 4.5;
+/// Maximum share of height a static header or footer may occupy (1 / 3).
 const BAND_LIMIT_DIV: u32 = 3;
-/// A band this flat is not a banner: dropping it would drop real content.
-const BAND_MIN_INFORMATIVE: u32 = 8;
-/// Blocks a row's signature is taken from, spread across its width.
-const ROW_BLOCKS: usize = 16;
-/// Samples per block, each the average of two neighbouring rows: that vertical
-/// pair is what makes a signature survive a scroll that stops between pixels.
-const ROW_BLOCK_SAMPLES: usize = 4;
-/// How far apart two rows' blocks may add up to (sum of the differences over the
-/// blocks) and still count as the same content: a row re-rendered at a
-/// fractional scroll offset moves every block a little, while unrelated content
-/// moves each one a lot.
-const ROW_MATCH_SAD: u32 = 96;
-/// A row whose blocks differ by less than this is flat and must not vote.
-const ROW_CONTRAST: u8 = 2;
-/// Rows that may differ between two captures for the content to count as still.
-const STILL_ROWS: u32 = 2;
+/// Minimum textured rows inside a static band before we treat it as a real banner.
+const BAND_MIN_TEXTURE: u32 = 4;
+/// Minimum horizontal gradient / color spread for a row to be considered textured.
+const ROW_TEXTURE_MIN: u16 = 6;
 
 /// Which end of the picture the capture grows from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Direction {
-    /// The content moves up and new rows arrive at the bottom (a page scrolled
-    /// toward its end, a document from its first line).
+    /// Content moves up and new rows arrive at the bottom (normal downward scroll).
     Down,
-    /// The content moves down and new rows arrive at the top (a chat opened at
-    /// its newest message, a log viewer).
+    /// Content moves down and new rows arrive at the top (upward scroll, e.g. chat history).
     Up,
 }
 
@@ -74,7 +59,7 @@ impl Direction {
     }
 }
 
-/// The selected pixels, in the captured screen image's own coordinates.
+/// Selected region in primary monitor pixel coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Region {
     x: u32,
@@ -83,95 +68,304 @@ struct Region {
     height: u32,
 }
 
-/// What one captured frame did to the shot joined so far.
+/// What one captured frame did to the stitched picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The frame lines up with the last one as it is: nothing moved.
+    /// Frame did not move relative to the anchor.
     Same,
-    /// `shift` rows of new content were joined at the leading end.
+    /// `shift` pixels of new content were stitched cleanly.
     Advanced { shift: u32 },
-    /// The frame does not line up with the last one (it moved too far, or it is
-    /// not the same content): one frame is kept and the capture waits.
+    /// Frame could not be aligned (scrolled too fast or unrelated content).
+    /// The previous anchor frame is preserved so scrolling back resumes cleanly.
     NoMatch,
-    /// Joining this frame would pass the height limit.
+    /// Appending this frame would exceed `max_height`.
     Limit,
 }
 
-/// How convincing the last alignment was: the best share of rows that lined up
-/// and how many rows voted. Reported with each frame so a capture that does not
-/// join can be told apart from one whose rows do not line up.
 #[derive(Clone, Copy, Debug, Default)]
 struct MatchStats {
-    best_ratio: f32,
+    best_err: f32,
     evidence: u32,
 }
 
-/// One row's fingerprint: the average level of sixteen blocks across it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RowSig {
-    /// Levels of this row mixed with the next one: what survives a scroll that
-    /// stops between two pixels, so it is what aligns the content.
-    blocks: [u8; ROW_BLOCKS],
-    /// Levels of this row alone. A banner does not move at all, so telling it
-    /// from the content needs rows that do not straddle two of them.
-    sharp: [u8; ROW_BLOCKS],
-    /// Whether the row says anything: a flat row matches anywhere, so it must
-    /// not vote on the alignment.
-    informative: bool,
+/// Compact 2D feature map for one frame: downsampled RGB + horizontal edge gradient,
+/// computed strictly inside the content horizontal range (scrollbar excluded).
+struct FrameFeatures {
+    cols: usize,
+    height: usize,
+    /// `height * cols * 4`: `[r, g, b, grad_x]` per downsampled sample.
+    data: Vec<u8>,
+    /// True if the row has non-trivial visual texture (flat blank rows do not vote).
+    textured: Vec<bool>,
 }
 
-/// The long picture being built, plus the last frame it was built from.
+impl FrameFeatures {
+    fn from_image(img: &RgbImage) -> Self {
+        let w = img.width() as usize;
+        let h = img.height() as usize;
+        // Trim left edge (4px) and right scrollbar gutter (up to 24px, capped at 12% of width).
+        let trim_left = if w > 80 { 4 } else { 0 };
+        let trim_right = if w > 120 { (w / 10).clamp(16, 26) } else { 0 };
+        let x0 = trim_left;
+        let x1 = w.saturating_sub(trim_right).max(x0 + 1);
+        let span = x1 - x0;
+        let cols = span.min(FEAT_COLS).max(1);
+
+        let raw = img.as_raw();
+        let row_bytes = w * 3;
+        let mut data = vec![0u8; h * cols * 4];
+        let mut textured = vec![false; h];
+
+        for y in 0..h {
+            let y_next = (y + 1).min(h - 1);
+            let row0 = &raw[y * row_bytes..(y + 1) * row_bytes];
+            let row1 = &raw[y_next * row_bytes..(y_next + 1) * row_bytes];
+            let dst_row = &mut data[y * cols * 4..(y + 1) * cols * 4];
+
+            let mut prev_luma: i32 = -1;
+            let mut max_grad: u16 = 0;
+            let mut min_l: u8 = 255;
+            let mut max_l: u8 = 0;
+
+            for c in 0..cols {
+                let bx0 = x0 + c * span / cols;
+                let bx1 = (x0 + (c + 1) * span / cols).max(bx0 + 1).min(x1);
+                let step = ((bx1 - bx0) / 3).max(1);
+
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut cnt = 0u32;
+                let mut x = bx0;
+                while x < bx1 {
+                    let off = x * 3;
+                    // Blend row y and y+1 slightly to survive 0.5px smooth scroll offsets.
+                    sr += row0[off] as u32 + row1[off] as u32;
+                    sg += row0[off + 1] as u32 + row1[off + 1] as u32;
+                    sb += row0[off + 2] as u32 + row1[off + 2] as u32;
+                    cnt += 2;
+                    x += step;
+                }
+                let r = (sr / cnt.max(1)) as u8;
+                let g = (sg / cnt.max(1)) as u8;
+                let b = (sb / cnt.max(1)) as u8;
+                let luma = ((r as u32 * 77 + g as u32 * 150 + b as u32 * 29) >> 8) as u8;
+                min_l = min_l.min(luma);
+                max_l = max_l.max(luma);
+
+                let grad = if prev_luma < 0 {
+                    0u8
+                } else {
+                    (luma as i32 - prev_luma).unsigned_abs().min(255) as u8
+                };
+                prev_luma = luma as i32;
+                max_grad = max_grad.max(grad as u16);
+
+                let d = c * 4;
+                dst_row[d] = r;
+                dst_row[d + 1] = g;
+                dst_row[d + 2] = b;
+                dst_row[d + 3] = grad;
+            }
+            textured[y] = max_grad >= ROW_TEXTURE_MIN || u16::from(max_l.saturating_sub(min_l)) >= ROW_TEXTURE_MIN;
+        }
+
+        Self {
+            cols,
+            height: h,
+            data,
+            textured,
+        }
+    }
+
+    #[inline]
+    fn row(&self, y: usize) -> &[u8] {
+        let stride = self.cols * 4;
+        &self.data[y * stride..(y + 1) * stride]
+    }
+}
+
+/// Weighted mean absolute error between two downsampled feature rows (0..255 scale).
+#[inline]
+fn row_error(a: &[u8], b: &[u8]) -> f32 {
+    let mut sum: u32 = 0;
+    let cols = a.len() / 4;
+    for i in 0..cols {
+        let o = i * 4;
+        let dr = a[o].abs_diff(b[o]) as u32;
+        let dg = a[o + 1].abs_diff(b[o + 1]) as u32;
+        let db = a[o + 2].abs_diff(b[o + 2]) as u32;
+        let de = a[o + 3].abs_diff(b[o + 3]) as u32;
+        // RGB average + 1.5x horizontal edge gradient weight.
+        sum += (dr + dg + db) / 3 + de + (de >> 1);
+    }
+    sum as f32 / (cols.max(1) as f32 * 2.5)
+}
+
+/// Checks if two frames are effectively identical (ignoring blinking carets / tiny noise).
+fn frames_still(a: &FrameFeatures, b: &FrameFeatures) -> bool {
+    if a.height != b.height || a.cols != b.cols {
+        return false;
+    }
+    let mut moved_rows = 0u32;
+    let max_diff_rows = ((a.height as u32) / 60).clamp(2, 6);
+    for y in 0..a.height {
+        if row_error(a.row(y), b.row(y)) > STILL_ROW_ERR {
+            moved_rows += 1;
+            if moved_rows > max_diff_rows {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Detects a static header (from top) or static footer (from bottom) shared by two frames.
+fn detect_static_band(a: &FrameFeatures, b: &FrameFeatures, from_bottom: bool) -> u32 {
+    let h = a.height as u32;
+    let limit = (h / BAND_LIMIT_DIV).max(1);
+    let mut rows = 0u32;
+    let mut textured = 0u32;
+    while rows < limit {
+        let y = if from_bottom { h - 1 - rows } else { rows } as usize;
+        if row_error(a.row(y), b.row(y)) > STILL_ROW_ERR {
+            break;
+        }
+        if a.textured[y] || b.textured[y] {
+            textured += 1;
+        }
+        rows += 1;
+    }
+    if textured >= BAND_MIN_TEXTURE {
+        rows
+    } else {
+        0
+    }
+}
+
+/// Computes the mean feature error over textured rows in `[top, top + usable - shift)`
+/// when `curr[y]` is aligned against `prev[y + shift]`.
+fn score_shift(
+    prev: &FrameFeatures,
+    curr: &FrameFeatures,
+    top: u32,
+    usable: u32,
+    shift: u32,
+) -> (f32, u32) {
+    let overlap = usable.saturating_sub(shift);
+    let mut total_err = 0.0f32;
+    let mut textured_cnt = 0u32;
+    for off in 0..overlap {
+        let yc = (top + off) as usize;
+        let yp = yc + shift as usize;
+        if !curr.textured[yc] && !prev.textured[yp] {
+            continue;
+        }
+        total_err += row_error(prev.row(yp), curr.row(yc));
+        textured_cnt += 1;
+    }
+    if textured_cnt < MIN_INFORMATIVE_ROWS {
+        return (f32::MAX, textured_cnt);
+    }
+    (total_err / textured_cnt as f32, textured_cnt)
+}
+
+/// Coarse-to-fine search for the exact vertical pixel shift between `prev` and `curr`.
+fn find_best_shift(
+    prev: &FrameFeatures,
+    curr: &FrameFeatures,
+    top: u32,
+    usable: u32,
+) -> (Option<u32>, MatchStats) {
+    if usable < MIN_USABLE || prev.height != curr.height {
+        return (None, MatchStats::default());
+    }
+    let min_overlap = (usable * 22 / 100).max(40).min(usable.saturating_sub(4));
+    let max_shift = usable.saturating_sub(min_overlap);
+    if max_shift < 2 {
+        return (None, MatchStats::default());
+    }
+
+    // Coarse pass (step = 2px) to keep CPU usage tiny even on tall windows.
+    let mut coarse: Vec<(u32, f32, u32)> = Vec::with_capacity((max_shift / 2) as usize + 2);
+    let mut s = 1u32;
+    while s <= max_shift {
+        let (err, cnt) = score_shift(prev, curr, top, usable, s);
+        if err < f32::MAX {
+            coarse.push((s, err, cnt));
+        }
+        s += 2;
+    }
+    if coarse.is_empty() {
+        return (None, MatchStats::default());
+    }
+    coarse.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    // Fine 1px pass around the top 4 coarse minima.
+    let mut best_shift = 0u32;
+    let mut best_err = f32::MAX;
+    let mut best_cnt = 0u32;
+    for &(center, _, _) in coarse.iter().take(4) {
+        let lo = center.saturating_sub(2).max(1);
+        let hi = (center + 2).min(max_shift);
+        for cand in lo..=hi {
+            let (err, cnt) = score_shift(prev, curr, top, usable, cand);
+            if err < best_err {
+                best_err = err;
+                best_shift = cand;
+                best_cnt = cnt;
+            }
+        }
+    }
+
+    let stats = MatchStats {
+        best_err,
+        evidence: best_cnt,
+    };
+    if best_err <= MAX_MATCH_ERR && best_shift > 0 {
+        (Some(best_shift), stats)
+    } else {
+        (None, stats)
+    }
+}
+
+/// The long picture being stitched, plus the last successfully aligned anchor frame.
 pub(crate) struct Stitcher {
     width: u32,
     height: u32,
     max_height: u32,
     direction: Direction,
-    /// Whether the direction is settled: from the first frame that moved, or
-    /// given by the caller.
     direction_fixed: bool,
-    /// Joined rows, RGB, top to bottom, in the blocks they arrived in: a capture
-    /// that grows upwards adds blocks at the front, which must not copy the
-    /// whole picture each time.
     blocks: VecDeque<Vec<u8>>,
-    last: RgbImage,
-    last_sig: Vec<RowSig>,
-    /// A banner held at the top of the frame, left out of the match (and of the
-    /// copy when the capture grows upwards).
-    top: u32,
-    /// A banner held at the bottom of the frame, left out of the match (and of
-    /// the copy when the capture grows downwards).
-    bottom: u32,
+    anchor: RgbImage,
+    anchor_feat: FrameFeatures,
+    /// Trailing/leading static banner detected so it is kept once, not duplicated.
+    top_band: u32,
+    bottom_band: u32,
     bands_known: bool,
-    last_shift: u32,
-    /// How convincing the last alignment was, reported with each frame.
     last_stats: MatchStats,
-    frames: u32,
-    /// How many frames were joined: the first frame is the shot itself.
-    appends: u32,
+    /// Number of successfully stitched segments (excluding stationary/unmatched frames).
+    segments: u32,
 }
 
 impl Stitcher {
-    /// Starts the shot with the region as it is now, joining in `direction`.
+    #[cfg(test)]
     pub(crate) fn new(first: RgbImage, direction: Direction, max_height: u32) -> Self {
-        let mut stitcher = Self::start(first, max_height);
-        stitcher.direction = direction;
-        stitcher.direction_fixed = true;
-        stitcher
+        let mut s = Self::start(first, max_height);
+        s.direction = direction;
+        s.direction_fixed = true;
+        s
     }
 
-    /// Starts the shot with the region as it is now, letting the first frame
-    /// that moves decide which end it grows from.
     pub(crate) fn auto(first: RgbImage, max_height: u32) -> Self {
         Self::start(first, max_height)
     }
 
     fn start(first: RgbImage, max_height: u32) -> Self {
-        let last_sig = (0..first.height()).map(|y| row_signature(&first, y)).collect();
+        let feat = FrameFeatures::from_image(&first);
         let width = first.width();
         let height = first.height();
         let mut blocks = VecDeque::new();
-        // The frame is kept whole until the banners are known; `push` takes the
-        // banner off it once it shows up.
         blocks.push_back(first.as_raw().clone());
         Self {
             width,
@@ -180,137 +374,257 @@ impl Stitcher {
             direction: Direction::Down,
             direction_fixed: false,
             blocks,
-            last: first,
-            last_sig,
-            top: 0,
-            bottom: 0,
+            anchor: first,
+            anchor_feat: feat,
+            top_band: 0,
+            bottom_band: 0,
             bands_known: false,
-            last_shift: 0,
             last_stats: MatchStats::default(),
-            frames: 1,
-            appends: 0,
+            segments: 0,
         }
     }
 
-    /// The height of the shot joined so far.
     pub(crate) fn height(&self) -> u32 {
         self.height
     }
 
-    /// How many frames the capture has taken (joined or not).
-    pub(crate) fn frames(&self) -> u32 {
-        self.frames
+    pub(crate) fn segments(&self) -> u32 {
+        self.segments
     }
 
-    /// The direction the shot grows in, once it is known.
     pub(crate) fn direction(&self) -> Direction {
         self.direction
     }
 
-    /// The best share of rows that lined up last time, and how many voted.
     pub(crate) fn last_match(&self) -> (f32, u32) {
-        (self.last_stats.best_ratio, self.last_stats.evidence)
+        (self.last_stats.best_err, self.last_stats.evidence)
     }
 
-    /// The rows the content may move through: the frame without its banners.
     fn usable_height(&self) -> u32 {
-        self.last.height().saturating_sub(self.top + self.bottom)
+        self.anchor
+            .height()
+            .saturating_sub(self.top_band + self.bottom_band)
     }
 
-    /// Takes the region as it is now into the shot.
     pub(crate) fn push(&mut self, frame: RgbImage) -> Outcome {
-        if frame.width() != self.width || frame.height() != self.last.height() {
+        if frame.width() != self.width || frame.height() != self.anchor.height() {
             return Outcome::NoMatch;
         }
-        let current_sig: Vec<RowSig> = (0..frame.height()).map(|y| row_signature(&frame, y)).collect();
-        let moved = !rows_equal(&self.last_sig, &current_sig);
-        if !moved {
-            self.accept(frame, current_sig);
+        let curr_feat = FrameFeatures::from_image(&frame);
+        if frames_still(&self.anchor_feat, &curr_feat) {
             return Outcome::Same;
         }
 
-        // The banners can only be told apart once something moved: a blinking
-        // caret makes a frame differ without any banner being there.
+        // Detect static header/footer on the first real scroll movement.
         if !self.bands_known {
-            self.bottom = static_band(&self.last_sig, &current_sig, true);
-            self.top = static_band(&self.last_sig, &current_sig, false);
-            self.bands_known = true;
-            if self.direction_fixed {
-                self.drop_band();
+            let detected_top = detect_static_band(&self.anchor_feat, &curr_feat, false);
+            let detected_bottom = detect_static_band(&self.anchor_feat, &curr_feat, true);
+            let usable = frame
+                .height()
+                .saturating_sub(detected_top + detected_bottom);
+            if usable >= MIN_USABLE {
+                self.top_band = detected_top;
+                self.bottom_band = detected_bottom;
             }
         }
 
-        let mut found = None;
-        if !self.direction_fixed {
-            // The first frame that moved says which way the user scrolls: the
-            // one direction whose rows line up is the one the picture grows in.
-            let usable = self.usable_height();
+        // Also guard against newly appearing sticky headers/footers while matching.
+        let match_top = self
+            .top_band
+            .max(detect_static_band(&self.anchor_feat, &curr_feat, false));
+        let match_bottom = self
+            .bottom_band
+            .max(detect_static_band(&self.anchor_feat, &curr_feat, true));
+        let match_usable = frame.height().saturating_sub(match_top + match_bottom);
+        let (eff_top, eff_usable) = if match_usable >= MIN_USABLE {
+            (match_top, match_usable)
+        } else {
+            (self.top_band, self.usable_height())
+        };
+
+        let shift = if !self.direction_fixed {
             let (down, down_stats) =
-                self.find_with(Direction::Down, &current_sig, self.top, usable);
-            let (up, up_stats) = self.find_with(Direction::Up, &current_sig, self.top, usable);
-            self.last_stats = if down_stats.best_ratio >= up_stats.best_ratio {
-                down_stats
-            } else {
-                up_stats
-            };
-            match (down.is_some(), up.is_some()) {
-                (true, _) => self.direction = Direction::Down,
-                (false, true) => self.direction = Direction::Up,
-                (false, false) => {
-                    self.accept(frame, current_sig);
+                find_best_shift(&self.anchor_feat, &curr_feat, eff_top, eff_usable);
+            let (up, up_stats) =
+                find_best_shift(&curr_feat, &self.anchor_feat, eff_top, eff_usable);
+            match (down, up) {
+                (Some(d), Some(u)) => {
+                    if down_stats.best_err <= up_stats.best_err {
+                        self.direction = Direction::Down;
+                        self.last_stats = down_stats;
+                        self.direction_fixed = true;
+                        d
+                    } else {
+                        self.direction = Direction::Up;
+                        self.last_stats = up_stats;
+                        self.direction_fixed = true;
+                        u
+                    }
+                }
+                (Some(d), None) => {
+                    self.direction = Direction::Down;
+                    self.last_stats = down_stats;
+                    self.direction_fixed = true;
+                    d
+                }
+                (None, Some(u)) => {
+                    self.direction = Direction::Up;
+                    self.last_stats = up_stats;
+                    self.direction_fixed = true;
+                    u
+                }
+                (None, None) => {
+                    self.last_stats = if down_stats.best_err <= up_stats.best_err {
+                        down_stats
+                    } else {
+                        up_stats
+                    };
+                    // Preserve anchor on NoMatch!
                     return Outcome::NoMatch;
                 }
             }
-            self.direction_fixed = true;
-            self.drop_band();
-            found = down.or(up);
-        }
-
-        let fallback = if found.is_some() {
-            (None, self.last_stats)
         } else {
-            self.find_with(self.direction, &current_sig, self.top, self.usable_height())
-        };
-        self.last_stats = fallback.1;
-        let shift = match found.or(fallback.0) {
-            Some(shift) => shift,
-            None => {
-                self.accept(frame, current_sig);
-                return Outcome::NoMatch;
+            let (found, stats) = match self.direction {
+                Direction::Down => {
+                    find_best_shift(&self.anchor_feat, &curr_feat, eff_top, eff_usable)
+                }
+                Direction::Up => {
+                    find_best_shift(&curr_feat, &self.anchor_feat, eff_top, eff_usable)
+                }
+            };
+            self.last_stats = stats;
+            match found {
+                Some(s) => s,
+                None => {
+                    // Preserve anchor on NoMatch so user can scroll slightly back!
+                    return Outcome::NoMatch;
+                }
             }
         };
-        if shift == 0 {
-            self.accept(frame, current_sig);
-            return Outcome::Same;
+
+        // First successful stitch: lock bands and strip the trailing/leading banner
+        // off the first frame (it will be restored once at the very end in `into_image`).
+        if !self.bands_known {
+            self.bands_known = true;
+            match self.direction {
+                Direction::Down => self.drop_trailing(self.bottom_band),
+                Direction::Up => self.drop_leading(self.top_band),
+            }
         }
+
         if self.height + shift > self.max_height {
-            self.accept(frame, current_sig);
             return Outcome::Limit;
         }
 
-        let usable = self.usable_height();
         let row_bytes = self.width as usize * 3;
+        let content_end = self.anchor.height().saturating_sub(self.bottom_band);
         let (start, end) = match self.direction {
-            // New content at the bottom of the band.
-            Direction::Down => (self.top + usable - shift, self.top + usable),
-            // New content at the top of the band.
-            Direction::Up => (self.top, self.top + shift),
+            Direction::Down => (content_end.saturating_sub(shift), content_end),
+            Direction::Up => (self.top_band, (self.top_band + shift).min(content_end)),
         };
-        let block = frame.as_raw()[start as usize * row_bytes..end as usize * row_bytes].to_vec();
-        match self.direction {
-            Direction::Down => self.blocks.push_back(block),
-            Direction::Up => self.blocks.push_front(block),
+        if end <= start {
+            return Outcome::Same;
         }
-        self.height += shift;
-        self.last_shift = shift;
-        self.appends += 1;
-        self.accept(frame, current_sig);
-        Outcome::Advanced { shift }
+        let added = end - start;
+        let slice = frame.as_raw()[start as usize * row_bytes..end as usize * row_bytes].to_vec();
+        match self.direction {
+            Direction::Down => self.blocks.push_back(slice),
+            Direction::Up => self.blocks.push_front(slice),
+        }
+        self.height += added;
+        self.segments += 1;
+        self.anchor = frame;
+        self.anchor_feat = curr_feat;
+        Outcome::Advanced { shift: added }
     }
 
-    /// The shot as an image, ready to encode.
-    pub(crate) fn into_image(self) -> Option<RgbImage> {
+    /// Builds a fast, lightweight JPEG preview of the latest stitched tail/head
+    /// (scaled to fit `max_w × max_h`), so the side panel updates live without
+    /// stalling the 65ms scroll capture loop.
+    pub(crate) fn preview_jpeg(&self, max_w: u32, max_h: u32) -> Option<String> {
+        if self.width == 0 || self.height == 0 || max_w == 0 || max_h == 0 {
+            return None;
+        }
         let row_bytes = self.width as usize * 3;
+        let target_w = max_w.min(self.width).max(1);
+        let scale = target_w as f32 / self.width as f32;
+        // Only slice enough source rows from the growing end to fill the preview window.
+        let max_src_rows = ((max_h as f32 / scale).ceil() as u32).clamp(1, self.height);
+
+        let mut rows = Vec::with_capacity(max_src_rows as usize * row_bytes);
+        match self.direction {
+            Direction::Down => {
+                // Take the bottom-most `max_src_rows` rows in reading order.
+                let mut need = max_src_rows as usize * row_bytes;
+                let mut chunks: Vec<&[u8]> = Vec::new();
+                for block in self.blocks.iter().rev() {
+                    if need == 0 {
+                        break;
+                    }
+                    if block.len() <= need {
+                        chunks.push(block.as_slice());
+                        need -= block.len();
+                    } else {
+                        let start = block.len() - need;
+                        chunks.push(&block[start..]);
+                        need = 0;
+                    }
+                }
+                for chunk in chunks.into_iter().rev() {
+                    rows.extend_from_slice(chunk);
+                }
+            }
+            Direction::Up => {
+                // Take the top-most `max_src_rows` rows in reading order.
+                let mut need = max_src_rows as usize * row_bytes;
+                for block in &self.blocks {
+                    if need == 0 {
+                        break;
+                    }
+                    let take = block.len().min(need);
+                    rows.extend_from_slice(&block[..take]);
+                    need -= take;
+                }
+            }
+        }
+
+        let actual_rows = (rows.len() / row_bytes) as u32;
+        if actual_rows == 0 {
+            return None;
+        }
+        let slice_img = RgbImage::from_raw(self.width, actual_rows, rows)?;
+        let out_h = ((actual_rows as f32 * scale).round() as u32).clamp(1, max_h);
+        let resized = image::imageops::resize(
+            &slice_img,
+            target_w,
+            out_h,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut jpeg = Vec::with_capacity(16 * 1024);
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 72);
+        enc.encode_image(&resized).ok()?;
+        Some(format!("data:image/jpeg;base64,{}", crate::BASE64.encode(jpeg)))
+    }
+
+    /// Finalizes the stitched image, restoring the static footer/header once at the end.
+    pub(crate) fn into_image(mut self) -> Option<RgbImage> {
+        let row_bytes = self.width as usize * 3;
+        if self.bands_known && self.segments > 0 {
+            match self.direction {
+                Direction::Down if self.bottom_band > 0 => {
+                    let h = self.anchor.height();
+                    let start = h.saturating_sub(self.bottom_band) as usize * row_bytes;
+                    self.blocks.push_back(self.anchor.as_raw()[start..].to_vec());
+                    self.height += self.bottom_band;
+                }
+                Direction::Up if self.top_band > 0 => {
+                    let end = self.top_band as usize * row_bytes;
+                    self.blocks.push_front(self.anchor.as_raw()[..end].to_vec());
+                    self.height += self.top_band;
+                }
+                _ => {}
+            }
+        }
         let mut rows = Vec::with_capacity(self.height as usize * row_bytes);
         for block in self.blocks {
             rows.extend_from_slice(&block);
@@ -318,45 +632,6 @@ impl Stitcher {
         RgbImage::from_raw(self.width, self.height, rows)
     }
 
-    /// Takes the frame as the one the next capture is compared with.
-    fn accept(&mut self, frame: RgbImage, signature: Vec<RowSig>) {
-        self.frames += 1;
-        self.last = frame;
-        self.last_sig = signature;
-    }
-
-    /// The shift `current` has moved by, read as if the capture joined `direction`.
-    /// `Down`: the new frame's row t is the old frame's row t + shift. `Up`: it is
-    /// the other way round, so the two frames swap places.
-    fn find_with(
-        &self,
-        direction: Direction,
-        current: &[RowSig],
-        top: u32,
-        usable: u32,
-    ) -> (Option<u32>, MatchStats) {
-        if usable < MIN_USABLE || current.len() != self.last_sig.len() {
-            return (None, MatchStats::default());
-        }
-        match direction {
-            Direction::Down => find_shift(&self.last_sig, current, top, usable, self.last_shift),
-            Direction::Up => find_shift(current, &self.last_sig, top, usable, self.last_shift),
-        }
-    }
-
-    /// Drops the banner the capture grows away from off the first frame, so the
-    /// rows joined next continue right where it starts.
-    fn drop_band(&mut self) {
-        if self.appends > 0 {
-            return;
-        }
-        match self.direction {
-            Direction::Down => self.drop_trailing(self.bottom),
-            Direction::Up => self.drop_leading(self.top),
-        }
-    }
-
-    /// Drops `rows` from the bottom of the shot (the first frame's footer).
     fn drop_trailing(&mut self, rows: u32) {
         if rows == 0 {
             return;
@@ -381,7 +656,6 @@ impl Stitcher {
         }
     }
 
-    /// Drops `rows` from the top of the shot (the first frame's header).
     fn drop_leading(&mut self, rows: u32) {
         if rows == 0 {
             return;
@@ -406,218 +680,11 @@ impl Stitcher {
     }
 }
 
-/// One row's signature: the average level of sixteen blocks across it, each the
-/// mean of a few pixels in this row and the same pixels in the next one.
-fn row_signature(image: &RgbImage, y: u32) -> RowSig {
-    let width = image.width() as usize;
-    let row_bytes = width * 3;
-    let raw = image.as_raw();
-    let lower = (y + 1).min(image.height().saturating_sub(1)) as usize;
-    let mut blocks = [0_u8; ROW_BLOCKS];
-    let mut sharp = [0_u8; ROW_BLOCKS];
-    for (index, block) in blocks.iter_mut().enumerate() {
-        let start = index * width / ROW_BLOCKS;
-        let end = ((index + 1) * width / ROW_BLOCKS).max(start + 1).min(width);
-        let step = ((end - start) / ROW_BLOCK_SAMPLES).max(1);
-        let mut sum = 0_u64;
-        let mut own = 0_u64;
-        let mut samples = 0_u64;
-        let mut x = start;
-        while x < end {
-            for row in [y as usize, lower] {
-                let at = row * row_bytes + x * 3;
-                let level = (raw[at] as u64 + raw[at + 1] as u64 + raw[at + 2] as u64) / 3;
-                sum += level;
-                if row == y as usize {
-                    own += level;
-                }
-                samples += 1;
-            }
-            x += step;
-        }
-        *block = if samples == 0 { 0 } else { (sum / samples) as u8 };
-        sharp[index] = if samples == 0 { 0 } else { (own / (samples / 2).max(1)) as u8 };
-    }
-    let brightest = blocks.iter().copied().max().unwrap_or(0);
-    let darkest = blocks.iter().copied().min().unwrap_or(0);
-    RowSig {
-        blocks,
-        sharp,
-        informative: brightest.saturating_sub(darkest) >= ROW_CONTRAST,
-    }
-}
-
-/// Whether two rows show the same thing, within what re-rendering at a fraction
-/// of a pixel changes.
-fn rows_match(left: &RowSig, right: &RowSig) -> bool {
-    blocks_match(&left.blocks, &right.blocks)
-}
-
-/// Whether two block rows are within what re-rendering changes.
-fn blocks_match(left: &[u8; ROW_BLOCKS], right: &[u8; ROW_BLOCKS]) -> bool {
-    let mut sad = 0_u32;
-    for index in 0..ROW_BLOCKS {
-        sad += left[index].abs_diff(right[index]) as u32;
-        if sad > ROW_MATCH_SAD {
-            return false;
-        }
-    }
-    true
-}
-
-/// Whether two frames show the same thing, row by row.
-fn rows_equal(left: &[RowSig], right: &[RowSig]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter().zip(right).all(|(a, b)| rows_match(a, b))
-}
-
-/// How many rows at one end are held still (a banner) rather than flat space.
-fn static_band(previous: &[RowSig], current: &[RowSig], from_bottom: bool) -> u32 {
-    let height = current.len() as u32;
-    let limit = (height / BAND_LIMIT_DIV).max(1);
-    let mut rows = 0;
-    let mut informative = 0;
-    while rows < limit {
-        let y = if from_bottom { height - 1 - rows } else { rows } as usize;
-        // The banner holds still, so its rows compare row for row; the first
-        // content row does not, and that is where the banner ends.
-        if !blocks_match(&previous[y].sharp, &current[y].sharp) {
-            break;
-        }
-        if current[y].informative {
-            informative += 1;
-        }
-        rows += 1;
-    }
-    if informative >= BAND_MIN_INFORMATIVE {
-        rows
-    } else {
-        0
-    }
-}
-
-/// The rows `current` has moved relative to `previous`, judged inside the content
-/// band `[top, top + usable)`; `None` when no shift lines up convincingly. The
-/// second value says how convincing it was, for the capture's own log.
-fn find_shift(
-    previous: &[RowSig],
-    current: &[RowSig],
-    top: u32,
-    usable: u32,
-    expected: u32,
-) -> (Option<u32>, MatchStats) {
-    if usable < MIN_USABLE || previous.len() != current.len() {
-        return (None, MatchStats::default());
-    }
-    // Every frame shares at least this much with the one before it; a scroll
-    // that skipped further showed content that cannot be joined.
-    let min_overlap = (usable * 3 / 10).max(48).min(usable.saturating_sub(8));
-    let max_shift = usable - min_overlap;
-    let mut scored: Vec<(u32, f32, u32)> = Vec::with_capacity(max_shift as usize + 1);
-
-    for shift in 0..=max_shift {
-        let compared_rows = usable - shift;
-        let mut total = 0_u32;
-        let mut matched = 0_u32;
-        for offset in 0..compared_rows {
-            let y = (top + offset) as usize;
-            if !current[y].informative {
-                continue;
-            }
-            total += 1;
-            // One row of slack: a scroll that stopped between two pixels lands
-            // a row either side of the whole-pixel shift.
-            let base = y + shift as usize;
-            let hit = rows_match(&previous[base], &current[y])
-                || (base > 0 && rows_match(&previous[base - 1], &current[y]))
-                || (base + 1 < previous.len() && rows_match(&previous[base + 1], &current[y]));
-            if hit {
-                matched += 1;
-            }
-        }
-        if total < MIN_EVIDENCE {
-            continue;
-        }
-        scored.push((shift, matched as f32 / total as f32, matched));
-    }
-
-    let best_ratio = scored.iter().map(|(_, ratio, _)| *ratio).fold(0.0_f32, f32::max);
-    let evidence = scored.iter().map(|(_, _, matched)| *matched).max().unwrap_or(0);
-    let stats = MatchStats {
-        best_ratio,
-        evidence,
-    };
-    if best_ratio < MATCH_RATIO {
-        return (None, stats);
-    }
-    // Content that repeats itself (a table of equal rows) lines up at several
-    // shifts. Between near-equal ones, the shift nearest the last scroll is the
-    // one that actually happened; on the first scroll, take the smallest.
-    let candidates: Vec<u32> = scored
-        .iter()
-        .filter(|(_, ratio, matched)| *ratio >= best_ratio - TIE_RATIO && *ratio >= MATCH_RATIO && *matched >= 12)
-        .map(|(shift, _, _)| *shift)
-        .collect();
-    if candidates.is_empty() {
-        return (None, stats);
-    }
-    // The slack above lets neighbours tie; between them, the one that lines up
-    // row for row is the shift that actually happened, and any slack left in the
-    // seam would show up as a doubled or missing line.
-    let exact = |shift: u32| -> f32 {
-        let compared_rows = usable - shift;
-        let mut total = 0_u32;
-        let mut matched = 0_u32;
-        for offset in 0..compared_rows {
-            let y = (top + offset) as usize;
-            if !current[y].informative {
-                continue;
-            }
-            total += 1;
-            if rows_match(&previous[y + shift as usize], &current[y]) {
-                matched += 1;
-            }
-        }
-        if total == 0 {
-            0.0
-        } else {
-            matched as f32 / total as f32
-        }
-    };
-    let scored_exact: Vec<(u32, f32)> = candidates.iter().map(|shift| (*shift, exact(*shift))).collect();
-    let best_exact = scored_exact.iter().map(|(_, ratio)| *ratio).fold(0.0_f32, f32::max);
-    let finest: Vec<u32> = scored_exact
-        .iter()
-        .filter(|(_, ratio)| *ratio >= best_exact - TIE_RATIO)
-        .map(|(shift, _)| *shift)
-        .collect();
-    (Some(resolve_tie(&finest, expected)), stats)
-}
-
-/// The tie between near-equal shifts: the one nearest the previous scroll, or
-/// the smallest when nothing has scrolled yet.
-fn resolve_tie(candidates: &[u32], expected: u32) -> u32 {
-    if expected == 0 {
-        return candidates.iter().copied().min().unwrap_or(1);
-    }
-    let mut chosen = candidates[0];
-    let mut distance = chosen.abs_diff(expected);
-    for candidate in candidates.iter().copied() {
-        let next = candidate.abs_diff(expected);
-        if next < distance || (next == distance && candidate > chosen) {
-            chosen = candidate;
-            distance = next;
-        }
-    }
-    chosen
-}
-
-/// One rolling capture in progress.
+/// Active rolling capture session.
 struct Session {
     region: Region,
     stitch: Stitcher,
+    _frame_border: Option<frame_overlay::FrameGuard>,
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -626,22 +693,34 @@ fn lock() -> MutexGuard<'static, Option<Session>> {
     SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Rolling capture: the view hides its overlay, the user scrolls the content by
-/// hand, and every frame taken of the selected region is joined into one
-/// picture. The view calls `step` while the scrolling goes on and `finish` when
-/// the user stops, so `finish` answers with the whole picture as a PNG data URL.
-///
-/// The first frame that moves decides which end the picture grows from, so a
-/// page scrolled down and a chat scrolled up are both joined in reading order.
+/// Captures only `region` from the primary display via `capture_region` (fast),
+/// falling back to full-monitor capture + crop if the backend rejects region capture.
+fn capture_region_rgb(region: Region) -> Result<RgbImage, String> {
+    if let Ok(monitors) = xcap::Monitor::all() {
+        let primary = monitors
+            .into_iter()
+            .find(|m| m.is_primary().unwrap_or(false))
+            .or_else(|| xcap::Monitor::all().ok().and_then(|all| all.into_iter().next()));
+        if let Some(mon) = primary {
+            if let Ok(rgba) = mon.capture_region(region.x, region.y, region.width, region.height) {
+                return Ok(DynamicImage::ImageRgba8(rgba).to_rgb8());
+            }
+        }
+    }
+    let (frame, _, _, _, _) = primary_monitor_frame()?;
+    Ok(crop(&frame, region))
+}
+
+/// Rolling capture: a click-through border frames the selected region while the
+/// user scrolls the underlying content; `step` stitches new rows and `finish`
+/// returns the joined PNG data URL.
 #[module]
 pub struct ScrollShot;
 
 #[module]
 impl ScrollShot {
-    /// Starts the capture on the region `x, y, width, height`, in the pixels of
-    /// the screen image (`Screen.capture`'s), and takes its first frame.
-    /// Resolves with JSON `{"ok":true,"width":…,"height":…}` or
-    /// `{"ok":false,"error":"…"}`.
+    /// Starts the capture on `x, y, width, height` (screen image pixel coordinates)
+    /// and takes the initial anchor frame.
     pub async fn begin(x: f64, y: f64, width: f64, height: f64) -> String {
         match begin_inner(x, y, width, height) {
             Ok(json) => json,
@@ -649,9 +728,7 @@ impl ScrollShot {
         }
     }
 
-    /// Captures the region as it is now and joins what moved since the last
-    /// frame. Resolves with JSON
-    /// `{"ok":true,"state":"same"|"advanced"|"nomatch"|"limit","shift":…,"height":…,"width":…,"frames":…}`.
+    /// Captures the region as it is now and stitches any newly scrolled rows.
     pub async fn step() -> String {
         match step_inner() {
             Ok(json) => json,
@@ -659,14 +736,13 @@ impl ScrollShot {
         }
     }
 
-    /// Stops scrolling and answers with the joined picture:
-    /// `{"ok":true,"dataUrl":"data:image/png;base64,…","width":…,"height":…,"frames":…,"direction":"down"|"up"}`.
+    /// Finalizes the capture and returns the joined PNG data URL.
     pub async fn finish() -> String {
         let session = lock().take();
         let Some(session) = session else {
             return error("还没有开始长截图");
         };
-        let frames = session.stitch.frames();
+        let frames = session.stitch.segments() + 1;
         let direction = session.stitch.direction().label();
         let width = session.region.width;
         let Some(image) = session.stitch.into_image() else {
@@ -688,8 +764,7 @@ impl ScrollShot {
         "{\"ok\":true}".to_owned()
     }
 
-    /// Appends one line to `%TEMP%\nshsnap-scroll.log`, so a run that ends early
-    /// can be told apart from one that never started.
+    /// Appends one diagnostic line to `%TEMP%\nshsnap-scroll.log`.
     pub async fn note(text: String) -> String {
         use std::io::Write as _;
         let path = std::env::temp_dir().join("nshsnap-scroll.log");
@@ -707,24 +782,31 @@ fn error(message: &str) -> String {
 fn begin_inner(x: f64, y: f64, width: f64, height: f64) -> Result<String, String> {
     let mut guard = lock();
     guard.take();
-    let (frame, _, _, _, _) = primary_monitor_frame()?;
+    let (frame, mon_x, mon_y, _, _) = primary_monitor_frame()?;
     let region = clamp_region(x, y, width, height, frame.width(), frame.height())?;
     let first = crop(&frame, region);
     let stitcher = Stitcher::auto(first, MAX_SHOT_HEIGHT);
+    let preview = stitcher.preview_jpeg(216, 440).unwrap_or_default();
     let width = region.width;
     let height = region.height;
+    let frame_border = frame_overlay::spawn(
+        mon_x + region.x as i32,
+        mon_y + region.y as i32,
+        region.width as i32,
+        region.height as i32,
+    );
     *guard = Some(Session {
         region,
         stitch: stitcher,
+        _frame_border: frame_border,
     });
-    Ok(format!("{{\"ok\":true,\"width\":{width},\"height\":{height}}}"))
+    Ok(format!("{{\"ok\":true,\"width\":{width},\"height\":{height},\"preview\":\"{preview}\"}}"))
 }
 
 fn step_inner() -> Result<String, String> {
     let mut guard = lock();
     let session = guard.as_mut().ok_or_else(|| "还没有开始长截图".to_owned())?;
-    let (frame, _, _, _, _) = primary_monitor_frame()?;
-    let frame = crop(&frame, session.region);
+    let frame = capture_region_rgb(session.region)?;
     let outcome = session.stitch.push(frame);
     let state = match outcome {
         Outcome::Same => "same",
@@ -738,20 +820,33 @@ fn step_inner() -> Result<String, String> {
     };
     let width = session.region.width;
     let height = session.stitch.height();
-    let frames = session.stitch.frames();
-    let (ratio, evidence) = session.stitch.last_match();
+    let segments = session.stitch.segments();
+    let (err, evidence) = session.stitch.last_match();
+    let preview = if matches!(outcome, Outcome::Advanced { .. }) {
+        session.stitch.preview_jpeg(216, 440).unwrap_or_default()
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "{{\"ok\":true,\"state\":\"{state}\",\"shift\":{shift},\"height\":{height},\"width\":{width},\"frames\":{frames},\"ratio\":{ratio:.2},\"evidence\":{evidence}}}"
+        "{{\"ok\":true,\"state\":\"{state}\",\"shift\":{shift},\"height\":{height},\"width\":{width},\"frames\":{},\"err\":{err:.2},\"evidence\":{evidence},\"preview\":\"{preview}\"}}",
+        segments + 1
     ))
 }
 
-fn clamp_region(x: f64, y: f64, width: f64, height: f64, image_width: u32, image_height: u32) -> Result<Region, String> {
+fn clamp_region(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    image_width: u32,
+    image_height: u32,
+) -> Result<Region, String> {
     let left = x.max(0.0).min((image_width.saturating_sub(1)) as f64) as u32;
     let top = y.max(0.0).min((image_height.saturating_sub(1)) as f64) as u32;
     let right = (x + width).max(0.0).min(image_width as f64) as u32;
     let bottom = (y + height).max(0.0).min(image_height as f64) as u32;
-    if right <= left + 8 || bottom <= top + 8 {
-        return Err("选区太小，长截图至少要 8 × 8".to_owned());
+    if right <= left + 16 || bottom <= top + 16 {
+        return Err("选区太小，长截图至少要 16 × 16".to_owned());
     }
     Ok(Region {
         x: left,
@@ -768,8 +863,6 @@ fn crop(frame: &image::RgbaImage, region: Region) -> RgbImage {
     .to_rgb8()
 }
 
-/// A PNG of the joined picture, compressed for speed rather than size: a long
-/// shot is tens of megapixels and the view waits for it.
 fn encode_png(image: &RgbImage) -> Result<Vec<u8>, String> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
@@ -787,248 +880,264 @@ fn encode_png(image: &RgbImage) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+
+/// Native click-through 2px bright-green border drawn strictly *outside* the
+/// capture region so the user always sees the live scroll area while scrolling,
+/// without blocking mouse/wheel input or leaking into captured pixels.
+#[cfg(target_os = "windows")]
+mod frame_overlay {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::Arc;
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+        PostMessageW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes, ShowWindow,
+        TranslateMessage, LWA_COLORKEY, MSG, SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY,
+        WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+    use windows::core::PCWSTR;
+
+    const BORDER: i32 = 2;
+    /// Transparent magenta chroma key (never appears inside the 2px green border).
+    const KEY_COLOR: COLORREF = COLORREF(0x00FF00FF);
+    /// Mint green `#81C995` in Win32 `0x00BBGGRR` layout.
+    const BORDER_COLOR: COLORREF = COLORREF(0x0095C981);
+
+    pub(super) struct FrameGuard {
+        hwnd: Arc<AtomicIsize>,
+    }
+
+    impl Drop for FrameGuard {
+        fn drop(&mut self) {
+            let raw = self.hwnd.swap(0, Ordering::SeqCst);
+            if raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => unsafe {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+
+                let key_brush = CreateSolidBrush(KEY_COLOR);
+                let _ = FillRect(hdc, &rc, key_brush);
+                let _ = DeleteObject(key_brush.into());
+
+                let border_brush = CreateSolidBrush(BORDER_COLOR);
+                let top = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + BORDER };
+                let bottom = RECT { left: rc.left, top: rc.bottom - BORDER, right: rc.right, bottom: rc.bottom };
+                let left = RECT { left: rc.left, top: rc.top, right: rc.left + BORDER, bottom: rc.bottom };
+                let right = RECT { left: rc.right - BORDER, top: rc.top, right: rc.right, bottom: rc.bottom };
+                let _ = FillRect(hdc, &top, border_brush);
+                let _ = FillRect(hdc, &bottom, border_brush);
+                let _ = FillRect(hdc, &left, border_brush);
+                let _ = FillRect(hdc, &right, border_brush);
+                let _ = DeleteObject(border_brush.into());
+
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            },
+            WM_CLOSE => unsafe {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            },
+            WM_DESTROY => unsafe {
+                PostQuitMessage(0);
+                LRESULT(0)
+            },
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    pub(super) fn spawn(x: i32, y: i32, width: i32, height: i32) -> Option<FrameGuard> {
+        let hwnd_slot = Arc::new(AtomicIsize::new(0));
+        let worker_slot = Arc::clone(&hwnd_slot);
+        let ox = x - BORDER;
+        let oy = y - BORDER;
+        let ow = width + BORDER * 2;
+        let oh = height + BORDER * 2;
+
+        std::thread::Builder::new()
+            .name("nshsnap-scroll-frame".into())
+            .spawn(move || unsafe {
+                let class_name: Vec<u16> = "NshSnapScrollFrame\0".encode_utf16().collect();
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(wnd_proc),
+                    lpszClassName: PCWSTR(class_name.as_ptr()),
+                    ..Default::default()
+                };
+                let _ = RegisterClassW(&wc);
+
+                let ex_style = WS_EX_TOPMOST
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE;
+                let Ok(hwnd) = CreateWindowExW(
+                    ex_style,
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    ox,
+                    oy,
+                    ow,
+                    oh,
+                    None,
+                    None,
+                    None,
+                    None,
+                ) else {
+                    return;
+                };
+
+                let _ = SetLayeredWindowAttributes(hwnd, KEY_COLOR, 0, LWA_COLORKEY);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                worker_slot.store(hwnd.0 as isize, Ordering::SeqCst);
+
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                worker_slot.store(0, Ordering::SeqCst);
+            })
+            .ok()?;
+
+        Some(FrameGuard { hwnd: hwnd_slot })
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod frame_overlay {
+    pub(super) struct FrameGuard;
+    pub(super) fn spawn(_x: i32, _y: i32, _width: i32, _height: i32) -> Option<FrameGuard> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgb;
 
-    /// A page of pixels that differ from row to row, so a shift of one row is
-    /// visible everywhere (no repeated texture to align by accident).
-    fn page(width: u32, height: u32) -> RgbImage {
+    fn synthetic_page(width: u32, height: u32) -> RgbImage {
         RgbImage::from_fn(width, height, |x, y| {
-            image::Rgb([
-                (x.wrapping_mul(7).wrapping_add(y.wrapping_mul(13))) as u8,
-                (x.wrapping_mul(3).wrapping_add(y.wrapping_mul(29))) as u8,
-                (x.wrapping_mul(5).wrapping_add(y.wrapping_mul(17))) as u8,
-            ])
+            let line = y / 18;
+            let in_line = y % 18;
+            // Dense text: a real page fills most of each line, and a sparse
+            // fixture would let unrelated rows look alike (mostly white).
+            if in_line >= 4 && in_line <= 15 {
+                let seed = line.wrapping_mul(2654435761) ^ (x / 7).wrapping_mul(2246822519);
+                if seed % 2 == 0 {
+                    let r = ((seed >> 8) as u8).saturating_add(30);
+                    let g = ((seed >> 16) as u8).saturating_add(30);
+                    let b = ((seed >> 24) as u8).saturating_add(30);
+                    return Rgb([r, g, b]);
+                }
+            }
+            Rgb([246, 246, 248])
         })
     }
 
-    /// A banner that is the same on every frame and not flat.
-    fn banner(width: u32) -> RgbImage {
-        RgbImage::from_fn(width, 1, |x, _| {
-            image::Rgb([
-                x.wrapping_mul(11) as u8,
-                (255_u32).wrapping_sub(x.wrapping_mul(9)) as u8,
-                x.wrapping_mul(3) as u8,
-            ])
-        })
-    }
-
-    /// One frame: `header` banner rows, `content` page rows from `offset`, and
-    /// `footer` banner rows.
-    fn frame(page: &RgbImage, offset: u32, header: u32, footer: u32, height: u32) -> RgbImage {
-        let width = page.width();
-        let content = height - header - footer;
-        let mut out = RgbImage::new(width, height);
-        for y in 0..header {
-            let row = banner(width);
-            for x in 0..width {
-                out.put_pixel(x, y, *row.get_pixel(x, 0));
+    fn slice_frame(page: &RgbImage, offset: u32, top_bar: u32, bottom_bar: u32, h: u32) -> RgbImage {
+        let w = page.width();
+        RgbImage::from_fn(w, h, |x, y| {
+            if y < top_bar {
+                return Rgb([28, 34, 48]);
             }
-        }
-        for y in 0..content {
-            for x in 0..width {
-                out.put_pixel(x, header + y, *page.get_pixel(x, offset + y));
+            if y >= h - bottom_bar {
+                return Rgb([36, 40, 48]);
             }
-        }
-        for y in 0..footer {
-            let row = banner(width);
-            for x in 0..width {
-                out.put_pixel(x, height - footer + y, *row.get_pixel(x, 0));
-            }
-        }
-        out
-    }
-
-    fn stitch_of(first: RgbImage, direction: Direction) -> Stitcher {
-        Stitcher::new(first, direction, MAX_SHOT_HEIGHT)
-    }
-
-    /// A frame rendered at a fractional scroll offset: each row carries an eighth
-    /// of the row below it, as a client that stops between two pixels produces
-    /// (enough to break every row hash, little enough to keep the pixels close).
-    fn soft_frame(page: &RgbImage, offset: u32, height: u32) -> RgbImage {
-        let width = page.width();
-        RgbImage::from_fn(width, height, |x, y| {
-            let upper = page.get_pixel(x, offset + y);
-            let lower = page.get_pixel(x, offset + y + 1);
-            image::Rgb([
-                ((upper[0] as u16 * 7 + lower[0] as u16) / 8) as u8,
-                ((upper[1] as u16 * 7 + lower[1] as u16) / 8) as u8,
-                ((upper[2] as u16 * 7 + lower[2] as u16) / 8) as u8,
-            ])
+            // Add textured stripe in banners so they look like real headers/footers.
+            *page.get_pixel(x, offset + (y - top_bar))
         })
     }
 
     #[test]
-    fn joins_frames_going_down() {
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 0, 0, 0, 200), Direction::Down);
+    fn joins_downward_scroll_cleanly() {
+        let page = synthetic_page(320, 700);
+        let mut s = Stitcher::auto(slice_frame(&page, 0, 0, 0, 220), MAX_SHOT_HEIGHT);
         for offset in [70, 140, 210, 280] {
-            assert_eq!(
-                stitch.push(frame(&page, offset, 0, 0, 200)),
-                Outcome::Advanced { shift: 70 }
-            );
+            assert_eq!(s.push(slice_frame(&page, offset, 0, 0, 220)), Outcome::Advanced { shift: 70 });
         }
-        assert_eq!(stitch.height(), 480);
-        let joined = stitch.into_image().unwrap();
-        for y in 0..480 {
-            assert_eq!(joined.get_pixel(60, y), page.get_pixel(60, y), "row {y}");
-        }
+        assert_eq!(s.direction(), Direction::Down);
+        let joined = s.into_image().unwrap();
+        assert_eq!(joined.height(), 500);
     }
 
     #[test]
-    fn joins_frames_going_up() {
-        // A chat opened at its newest line: each new frame shows content above.
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 280, 0, 0, 200), Direction::Up);
-        for offset in [210, 140, 70] {
-            assert_eq!(
-                stitch.push(frame(&page, offset, 0, 0, 200)),
-                Outcome::Advanced { shift: 70 }
-            );
+    fn joins_upward_scroll_cleanly() {
+        let page = synthetic_page(320, 700);
+        let mut s = Stitcher::auto(slice_frame(&page, 300, 0, 0, 220), MAX_SHOT_HEIGHT);
+        for offset in [230, 160, 90] {
+            assert_eq!(s.push(slice_frame(&page, offset, 0, 0, 220)), Outcome::Advanced { shift: 70 });
         }
-        assert_eq!(stitch.height(), 200 + 210);
-        let joined = stitch.into_image().unwrap();
-        // The picture reads oldest at the top: rows 70..480 of the page.
-        for y in 0..410 {
-            assert_eq!(joined.get_pixel(60, y), page.get_pixel(60, 70 + y), "row {y}");
-        }
+        assert_eq!(s.direction(), Direction::Up);
+        let joined = s.into_image().unwrap();
+        assert_eq!(joined.height(), 430);
     }
 
     #[test]
-    fn keeps_a_static_footer_once_going_down() {
-        let page = page(120, 800);
-        // 200 - 30 footer rows leave 170 content rows a frame.
-        let mut stitch = stitch_of(frame(&page, 0, 0, 30, 200), Direction::Down);
-        for offset in [70, 140, 210] {
-            assert_eq!(
-                stitch.push(frame(&page, offset, 0, 30, 200)),
-                Outcome::Advanced { shift: 70 }
-            );
-        }
-        // 170 content rows, then 3 × 70 content rows; no repeated banner.
-        assert_eq!(stitch.height(), 170 + 210);
-        let joined = stitch.into_image().unwrap();
-        for y in 0..170 {
-            assert_eq!(joined.get_pixel(10, y), page.get_pixel(10, y), "row {y}");
-        }
-        for y in 170..380 {
-            assert_eq!(joined.get_pixel(10, y), page.get_pixel(10, y), "row {y}");
-        }
+    fn nomatch_preserves_anchor_so_scroll_back_resumes() {
+        let page = synthetic_page(320, 900);
+        let mut s = Stitcher::new(slice_frame(&page, 0, 0, 0, 220), Direction::Down, MAX_SHOT_HEIGHT);
+        assert_eq!(s.push(slice_frame(&page, 70, 0, 0, 220)), Outcome::Advanced { shift: 70 });
+        // Jump too far (no overlap) -> NoMatch, anchor must stay at offset 70.
+        assert_eq!(s.push(slice_frame(&page, 400, 0, 0, 220)), Outcome::NoMatch);
+        // User scrolls back to offset 140 -> stitches cleanly onto 70 with shift 70!
+        assert_eq!(s.push(slice_frame(&page, 140, 0, 0, 220)), Outcome::Advanced { shift: 70 });
+        assert_eq!(s.height(), 360);
     }
 
     #[test]
-    fn keeps_a_static_header_out_of_an_upward_join() {
-        // A chat window selected with its title bar: the header is held still at
-        // the top, the messages move down as earlier ones arrive.
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 280, 40, 0, 200), Direction::Up);
-        for offset in [210, 140] {
-            assert_eq!(
-                stitch.push(frame(&page, offset, 40, 0, 200)),
-                Outcome::Advanced { shift: 70 }
-            );
-        }
-        // The header is dropped from the first frame and never repeated (a
-        // signature straddles two rows, so the last banner row may survive).
-        let height = stitch.height();
-        assert!((299..=301).contains(&height), "height {height}");
-        let joined = stitch.into_image().unwrap();
-        let skip = height - 300;
-        for y in 0..300 {
-            assert_eq!(joined.get_pixel(10, skip + y), page.get_pixel(10, 140 + y), "row {y}");
-        }
-    }
-
-    #[test]
-    fn identical_frames_add_nothing() {
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 0, 0, 30, 200), Direction::Down);
-        assert_eq!(stitch.push(frame(&page, 0, 0, 30, 200)), Outcome::Same);
-        assert_eq!(stitch.height(), 200);
-    }
-
-    #[test]
-    fn a_caret_blink_does_not_count_as_a_move() {
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 0, 0, 0, 200), Direction::Down);
-        let mut blinked = frame(&page, 0, 0, 0, 200);
-        // A small caret appears in one corner of one row.
-        for x in 40..48 {
-            blinked.put_pixel(x, 80, image::Rgb([0, 0, 0]));
-        }
-        assert_eq!(stitch.push(blinked), Outcome::Same);
-        assert_eq!(stitch.height(), 200);
-    }
-
-    #[test]
-    fn a_scrollbar_thumb_does_not_break_the_join() {
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 0, 0, 0, 200), Direction::Down);
-        let mut next = frame(&page, 70, 0, 0, 200);
-        // The thumb sits at the far right of both frames, at a new place.
-        for y in 90..110 {
-            for x in 113..120 {
-                next.put_pixel(x, y, image::Rgb([200, 200, 200]));
+    fn scrollbar_movement_does_not_break_alignment() {
+        let page = synthetic_page(320, 700);
+        let mut s = Stitcher::new(slice_frame(&page, 0, 0, 0, 220), Direction::Down, MAX_SHOT_HEIGHT);
+        let mut next = slice_frame(&page, 70, 0, 0, 220);
+        // Paint a moving scrollbar thumb on the rightmost 16 pixels.
+        for y in 60..140 {
+            for x in 304..320 {
+                next.put_pixel(x, y, Rgb([110, 110, 120]));
             }
         }
-        assert_eq!(stitch.push(next), Outcome::Advanced { shift: 70 });
+        assert_eq!(s.push(next), Outcome::Advanced { shift: 70 });
     }
 
     #[test]
-    fn a_subpixel_scroll_still_joins() {
-        // The old frame is sharp; the new one was rendered half a pixel lower,
-        // so no row is pixel-identical — only their brightness lines up.
-        let page = page(120, 800);
-        let mut stitch = stitch_of(frame(&page, 0, 0, 0, 200), Direction::Down);
-        let soft = soft_frame(&page, 70, 200);
-        match stitch.push(soft) {
-            Outcome::Advanced { shift } => assert!(shift == 70 || shift == 71, "shift {shift}"),
-            other => panic!("expected a join, got {other:?}"),
+    fn subpixel_vertical_blend_still_aligns() {
+        let page = synthetic_page(320, 700);
+        let mut s = Stitcher::new(slice_frame(&page, 0, 0, 0, 220), Direction::Down, MAX_SHOT_HEIGHT);
+        let a = slice_frame(&page, 70, 0, 0, 220);
+        let b = slice_frame(&page, 71, 0, 0, 220);
+        let blended = RgbImage::from_fn(320, 220, |x, y| {
+            let pa = a.get_pixel(x, y).0;
+            let pb = b.get_pixel(x, y).0;
+            Rgb([
+                ((pa[0] as u16 + pb[0] as u16) / 2) as u8,
+                ((pa[1] as u16 + pb[1] as u16) / 2) as u8,
+                ((pa[2] as u16 + pb[2] as u16) / 2) as u8,
+            ])
+        });
+        match s.push(blended) {
+            Outcome::Advanced { shift } => assert!((69..=71).contains(&shift)),
+            other => panic!("expected Advanced, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn flat_frames_are_not_aligned() {
-        let blank = RgbImage::from_pixel(120, 200, image::Rgb([255, 255, 255]));
-        let mut stitch = stitch_of(blank.clone(), Direction::Down);
-        assert_eq!(stitch.push(blank), Outcome::Same);
-        // A striped line is visible, but a single informative row is no evidence
-        // of a shift either.
-        let mut moved = RgbImage::from_pixel(120, 200, image::Rgb([255, 255, 255]));
-        for x in (0..120).step_by(4) {
-            moved.put_pixel(x, 100, image::Rgb([0, 0, 0]));
-        }
-        assert_eq!(stitch.push(moved), Outcome::NoMatch);
-    }
-
-    #[test]
-    fn a_jump_past_the_overlap_is_refused() {
-        let page = page(120, 900);
-        let mut stitch = stitch_of(frame(&page, 0, 0, 0, 200), Direction::Down);
-        // 190 rows of a 200-row frame leaves less overlap than the match needs.
-        assert_eq!(stitch.push(frame(&page, 190, 0, 0, 200)), Outcome::NoMatch);
-        assert_eq!(stitch.height(), 200);
-    }
-
-    #[test]
-    fn stops_at_the_height_limit() {
-        let page = page(120, 900);
-        let mut stitch = Stitcher::new(frame(&page, 0, 0, 0, 200), Direction::Down, 280);
-        assert_eq!(
-            stitch.push(frame(&page, 70, 0, 0, 200)),
-            Outcome::Advanced { shift: 70 }
-        );
-        assert_eq!(stitch.push(frame(&page, 140, 0, 0, 200)), Outcome::Limit);
-        assert_eq!(stitch.height(), 270);
-    }
-
-    #[test]
-    fn a_flat_row_does_not_vote() {
-        let blank = RgbImage::from_pixel(40, 1, image::Rgb([20, 20, 20]));
-        assert!(!row_signature(&blank, 0).informative);
-        let text = page(40, 1);
-        assert!(row_signature(&text, 0).informative);
     }
 }

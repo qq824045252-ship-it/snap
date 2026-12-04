@@ -4,7 +4,7 @@ import type { MouseEvent } from "nsh/types";
 import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
-import { runScrollShot } from "../scrollshot";
+import { SCROLL_PANEL_MAX_HEIGHT, SCROLL_PANEL_MIN_HEIGHT, SCROLL_PANEL_WIDTH, runScrollShot } from "../scrollshot";
 import { drawAnnotation } from "../draw";
 import {
   color,
@@ -430,7 +430,29 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     busy.set(true);
     status.set("长截图：滚动内容 · 按 Esc 结束");
     try {
-      await runScrollShot(props.session(), selectedOrFull());
+      const rect = selectedOrFull();
+      const s = props.session();
+      const cs = canvasSize();
+      const sx = s.width > 0 && cs.width > 0 ? cs.width / s.width : 1;
+      const sy = s.height > 0 && cs.height > 0 ? cs.height / s.height : 1;
+      const vx = rect.x * sx;
+      const vy = rect.y * sy;
+      const vw = rect.width * sx;
+      const vh = rect.height * sy;
+      const panelWidth = SCROLL_PANEL_WIDTH;
+      const panelHeight = Math.max(
+        SCROLL_PANEL_MIN_HEIGHT,
+        Math.min(SCROLL_PANEL_MAX_HEIGHT, Math.round(vh)),
+      );
+      const fitsRight = vx + vw + 12 + panelWidth <= cs.width - 8;
+      const fitsLeft = vx - 12 - panelWidth >= 8;
+      const panelX = fitsRight
+        ? vx + vw + 12
+        : fitsLeft
+          ? vx - 12 - panelWidth
+          : Math.max(8, cs.width - panelWidth - 12);
+      const panelY = Math.max(8, Math.min(cs.height - panelHeight - 8, vy));
+      await runScrollShot(s, rect, { x: panelX, y: panelY, width: panelWidth, height: panelHeight });
     } catch (error) {
       status.set(error instanceof Error ? error.message : "长截图失败");
     } finally {

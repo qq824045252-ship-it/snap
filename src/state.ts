@@ -73,24 +73,48 @@ export const imageDefault = signal<ImageDefaultState | null>(null);
 export const toast = signal<{ text: string; tone: "info" | "success" | "error" } | null>(null);
 /** The last thing the app did, kept in the status pill so it stays readable. */
 export const lastMessage = signal("");
-/**
- * A long screenshot is running: the overlay is off the screen while it scrolls,
- * so the tray tooltip and the capture hotkey are how it can be seen and stopped.
- */
+export interface ScrollShotSession {
+  area: Rect;
+  screenWidth: number;
+  screenHeight: number;
+  barX: number;
+  barY: number;
+  panelWidth: number;
+  panelHeight: number;
+  preview: string;
+  segments: number;
+  height: number;
+  warning: string | null;
+  limitReached: boolean;
+}
+
+/** Active long-screenshot session driving the click-through frame overlay. */
+export const scrollShotSession = signal<ScrollShotSession | null>(null);
+/** Whether a long screenshot is currently running. */
 export const scrollShotActive = signal(false);
 /** What the long capture is doing, for the tray tooltip (null when idle). */
 export const scrollShotStatus = signal<string | null>(null);
 
 let scrollShotStop: (() => void) | null = null;
+let scrollShotCancel: (() => void) | null = null;
 
-/** Tells the running long capture where its stop lives. */
-export function setScrollShotStop(hook: (() => void) | null) {
-  scrollShotStop = hook;
+/** Registers finish and cancel hooks for the running long screenshot. */
+export function setScrollShotActions(
+  stop: (() => void) | null,
+  cancel: (() => void) | null,
+) {
+  scrollShotStop = stop;
+  scrollShotCancel = cancel;
 }
 
-/** Ends the running long capture early, keeping what it has joined so far. */
+/** Finishes the running long capture, keeping what it has joined so far. */
 export function requestScrollShotStop() {
   scrollShotStop?.();
+}
+
+/** Cancels the running long capture and discards its frames. */
+export function requestScrollShotCancel() {
+  scrollShotCancel?.();
 }
 
 export const activeItem = computed(() => items().find((item) => item.id === activeId()) ?? null);
