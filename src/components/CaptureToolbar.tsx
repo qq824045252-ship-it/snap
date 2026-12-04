@@ -20,6 +20,7 @@ export interface CaptureToolbarProps {
   /** Reading text: no tool is active and a drag frames what to read. */
   ocrActive: boolean;
   onOcr: () => void;
+  onLongShot: () => void;
   onPickTool: (tool: Tool) => void;
   onCopy: () => void;
   onSave: () => void;
@@ -234,6 +235,12 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           active={props.ocrActive}
           disabled={props.busy}
           onPress={props.onOcr}
+        />
+        <IconButton
+          icon="longshot"
+          label="长截图（滚动截图）"
+          disabled={props.busy}
+          onPress={props.onLongShot}
         />
         <IconButton
           icon="copy"

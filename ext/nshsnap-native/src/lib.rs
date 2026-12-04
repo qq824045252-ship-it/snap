@@ -5,14 +5,17 @@
 //! `nshsnap-native`'s `Ocr`, `Screen`, `Folder` and `ClipboardImage` modules.
 
 mod clipboard_image;
+mod scroll_shot;
 
 use clipboard_image::ClipboardImage;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+pub(crate) use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use image::{DynamicImage, ImageFormat};
 use nsh_core::prelude::*;
 use oar_ocr::core::ModelSource;
 use oar_ocr::domain::TextDetectionConfig;
 use oar_ocr::prelude::{OAROCR, OAROCRBuilder};
+use scroll_shot::ScrollShot;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -24,7 +27,8 @@ fn native(registry: &mut Registry) {
         .module::<Ocr>()
         .module::<Screen>()
         .module::<Folder>()
-        .module::<ClipboardImage>();
+        .module::<ClipboardImage>()
+        .module::<ScrollShot>();
 }
 
 /// Escapes a string for JSON (UTF-8 in, ASCII-safe out is not required).
@@ -351,7 +355,10 @@ fn collect_windows(mon_x: i32, mon_y: i32, mon_w: u32, mon_h: u32, img_w: u32, i
     out.join(",")
 }
 
-fn capture_inner() -> Result<(String, u32, u32, String), String> {
+/// The primary display's pixels, where it sits on the desktop and how large it
+/// is in points. Used by `Screen.capture` and, frame after frame, by the rolling
+/// capture.
+pub(crate) fn primary_monitor_frame() -> Result<(image::RgbaImage, i32, i32, u32, u32), String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     let primary = monitors
         .into_iter()
@@ -362,12 +369,16 @@ fn capture_inner() -> Result<(String, u32, u32, String), String> {
                 .and_then(|all| all.into_iter().next())
         })
         .ok_or_else(|| "no display found".to_owned())?;
-    let mon_x = primary.x().unwrap_or(0);
-    let mon_y = primary.y().unwrap_or(0);
-    let mon_w = primary.width().unwrap_or(0);
-    let mon_h = primary.height().unwrap_or(0);
-
+    let x = primary.x().unwrap_or(0);
+    let y = primary.y().unwrap_or(0);
+    let width = primary.width().unwrap_or(0);
+    let height = primary.height().unwrap_or(0);
     let frame = primary.capture_image().map_err(|e| e.to_string())?;
+    Ok((frame, x, y, width, height))
+}
+
+fn capture_inner() -> Result<(String, u32, u32, String), String> {
+    let (frame, mon_x, mon_y, mon_w, mon_h) = primary_monitor_frame()?;
     let (width, height) = frame.dimensions();
     let windows_json = collect_windows(mon_x, mon_y, mon_w, mon_h, width, height);
     let image = DynamicImage::ImageRgba8(frame);
@@ -408,6 +419,26 @@ impl Folder {
         match read_image_inner(&file_path) {
             Ok(data_url) => format!("{{\"ok\":true,\"dataUrl\":\"{}\"}}", data_url),
             Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
+        }
+    }
+
+    /// Opens the system file picker for images and returns the absolute paths
+    /// the user picked, so the app can reload them (and pin the ones it should
+    /// keep) instead of holding only bytes: `{"ok":true,"paths":["..."]}`.
+    pub async fn pick_files() -> String {
+        let picked = rfd::FileDialog::new()
+            .set_title("打开图片")
+            .add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+            .pick_files();
+        match picked {
+            Some(paths) => {
+                let items: Vec<String> = paths
+                    .iter()
+                    .map(|path| format!("\"{}\"", json_escape(&path.to_string_lossy())))
+                    .collect();
+                format!("{{\"ok\":true,\"paths\":[{}]}}", items.join(","))
+            }
+            None => "{\"ok\":true,\"paths\":[]}".to_owned(),
         }
     }
 }

@@ -4,12 +4,15 @@ import type { MouseEvent } from "nsh/types";
 import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
+import { runScrollShot } from "../scrollshot";
 import { drawAnnotation } from "../draw";
 import {
   color,
   nextId,
   notify,
   presetFor,
+  scrollShotActive,
+  scrollShotStatus,
   stepCounter,
   strokeWidth,
   textDraft,
@@ -416,6 +419,25 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     void finishCapture(selectedOrFull(), "annotate", annotations());
   };
 
+  /**
+   * Takes the selection as a long screenshot: the overlay steps aside, the
+   * content is scrolled by hand while frames are joined, and the picture ends up
+   * in 截图. Failure leaves the overlay where it was, with the reason on its
+   * status line.
+   */
+  const runLongShot = async () => {
+    if (busy()) return;
+    busy.set(true);
+    status.set("长截图：滚动内容 · 按 Esc 结束");
+    try {
+      await runScrollShot(props.session(), selectedOrFull());
+    } catch (error) {
+      status.set(error instanceof Error ? error.message : "长截图失败");
+    } finally {
+      busy.set(false);
+    }
+  };
+
   const reselect = () => {
     selection.set(null);
     annotations.set([]);
@@ -452,6 +474,13 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   keymap.bind("mod+z", undo, { when: "notEditing" });
   keymap.bind("mod+y", redo, { when: "notEditing" });
   keymap.bind("mod+shift+z", redo, { when: "notEditing" });
+  keymap.bind(
+    "mod+shift+l",
+    () => {
+      void runLongShot();
+    },
+    { when: "notEditing" },
+  );
 
   // The overlay opens from the tray hotkey, while another app still owns the
   // keyboard: Windows keeps it there, so the window never hears Enter or Escape
@@ -706,8 +735,15 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
             pointerEvents: "auto",
           }}
         >
-          <Text style={{ fontSize: 12, color: "#E3E3E3" }}>
-            拖动选区或单击窗口 · 工具条跟随选区 · 拖动标注 · Enter 复制 · Esc 取消
+          <Text
+            style={{
+              fontSize: 12,
+              color: scrollShotActive() ? "#FFD479" : "#E3E3E3",
+            }}
+          >
+            {scrollShotActive()
+              ? (scrollShotStatus() ?? "长截图：滚动内容 · 按 Esc 结束")
+              : "拖动选区或单击窗口 · 工具条跟随选区 · 拖动标注 · Enter 复制 · Esc 取消"}
           </Text>
           <Chip
             label="全屏"
@@ -731,6 +767,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
           onMeasure={measureToolbar}
           ocrActive={ocrActive()}
           onOcr={toggleOcr}
+          onLongShot={() => void runLongShot()}
           onPickTool={(id) => {
             ocrActive.set(false);
             ocrRect.set(null);

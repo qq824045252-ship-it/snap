@@ -15,7 +15,7 @@ import {
   savePng,
   showMainWindow,
 } from "./src/io";
-import { captureSession, notify, redo, step, toast, undo, view } from "./src/state";
+import { captureSession, notify, redo, scrollShotStatus, step, toast, undo, view } from "./src/state";
 
 const launchAtLogin = signal(false);
 /** The keystroke the system took for the global screenshot hotkey; empty until it knows. */
@@ -47,7 +47,11 @@ function setupBackgroundService() {
     const shortcutText = captureShortcutLabel();
     Tray.set({
       icon: trayIcon,
-      tooltip: shortcutText ? `nshsnap · 后台常驻 (${shortcutText} 截图)` : "nshsnap · 后台常驻",
+      tooltip: running
+        ? `nshsnap · ${running}`
+        : shortcutText
+          ? `nshsnap · 后台常驻 (${shortcutText} 截图)`
+          : "nshsnap · 后台常驻",
       onClick: () => showMainWindow(),
       menu: [
         {
@@ -62,6 +66,9 @@ function setupBackgroundService() {
         {
           label: "开机自启动",
           checked: autoStart,
+    // A long shot runs with the overlay off the screen: the tooltip is where
+    // its progress can be seen while it scrolls.
+    const running = scrollShotStatus();
           onSelect: () => {
             const next = !launchAtLogin();
             void Application.setLaunchAtLogin(next)

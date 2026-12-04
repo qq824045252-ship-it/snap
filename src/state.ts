@@ -73,6 +73,25 @@ export const activeFolder = computed(
 export const filteredItems = computed(() => {
   const filter = galleryFilter();
   const list = items();
+/**
+ * A long screenshot is running: the overlay is off the screen while it scrolls,
+ * so the tray tooltip and the capture hotkey are how it can be seen and stopped.
+ */
+export const scrollShotActive = signal(false);
+/** What the long capture is doing, for the tray tooltip (null when idle). */
+export const scrollShotStatus = signal<string | null>(null);
+
+let scrollShotStop: (() => void) | null = null;
+
+/** Tells the running long capture where its stop lives. */
+export function setScrollShotStop(hook: (() => void) | null) {
+  scrollShotStop = hook;
+}
+
+/** Ends the running long capture early, keeping what it has joined so far. */
+export function requestScrollShotStop() {
+  scrollShotStop?.();
+}
   if (filter === "all") return list;
   if (filter === "images") {
     return list.filter((item) => !item.folderPath && item.source !== "capture");

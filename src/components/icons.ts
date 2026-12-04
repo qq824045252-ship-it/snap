@@ -27,6 +27,7 @@ export type IconName =
   | "redo"
   | "trash"
   | "ocr"
+  | "longshot"
   | "copy"
   | "save"
   | "annotate"
@@ -311,6 +312,22 @@ export function paintIcon(
       ctx.restore();
       ctx.font = '700 8px "DM Sans", sans-serif';
       ctx.fillText("T", 9, 9.6);
+      break;
+    }
+    case "longshot": {
+      // Two frames stacked, with the arrow that keeps them coming: a shot that
+      // runs past the screen.
+      ctx.beginPath();
+      ctx.roundRect(2.6, 2.4, 7.8, 4.8, 1);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.roundRect(2.6, 8.8, 7.8, 4.8, 1);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(14.4, 3.4);
+      ctx.lineTo(14.4, 12.6);
+      ctx.stroke();
+      head(ctx, 14.4, 13.2, Math.PI / 2, 2.6);
       break;
     }
     case "copy": {

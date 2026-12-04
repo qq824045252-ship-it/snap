@@ -22,6 +22,8 @@ import {
   view,
 } from "./state";
 
+  requestScrollShotStop,
+  scrollShotActive,
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 
 const IMAGE_FILTER = { name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] };
@@ -666,3 +668,47 @@ export async function copyImage() {
 }
 
 export { selectItem };
+      // While a long shot scrolls by itself, the same keystroke ends it: the
+      // overlay that would hear Esc is off the screen.
+      if (scrollShotActive()) {
+        requestScrollShotStop();
+        return;
+      }
+/** A `long_HHMMSS.png` name for a long screenshot, as the gallery shows it. */
+function longShotName(): string {
+  return `long_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
+}
+
+/**
+ * Ends a long screenshot: the overlay closes, the joined picture is selected in
+ * 截图 and fitted to the window (a long picture is unreadable at its own
+ * pixels), and the main window comes up to show it.
+ */
+export function finishScrollCapture(
+  shot: { dataUrl: string; width: number; height: number; frames: number },
+  path: string,
+) {
+  captureSession.set(null);
+  addImages(
+    [{ name: longShotName(), src: shot.dataUrl, width: shot.width, height: shot.height, source: "capture" }],
+    true,
+    "fit",
+  );
+  galleryFilter.set("capture");
+  view.set("viewer");
+  ocrMode.set(false);
+  showMainWindow();
+  if (shot.frames > 1) {
+    notify(
+      `已拼接 ${shot.frames} 帧 · ${shot.width}×${shot.height}，已存入图库并保存到 ${path}`,
+      "success",
+    );
+  } else {
+    // Only the first frame: nothing under the selection took a wheel turn.
+    notify(
+      `这段内容没有滚动，只截了一屏（${shot.width}×${shot.height}）· 窗口可能不响应滚轮，或选区里没有可滚内容`,
+      "info",
+    );
+  }
+}
+
