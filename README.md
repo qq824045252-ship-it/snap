@@ -281,3 +281,11 @@ cd ext/nshsnap-native && cargo test --offline --lib
 - 马赛克 / 高斯模糊没有实现：Canvas 读不到像素（无 `getImageData`），要做需在 Rust 侧补。
 - 真实双击取决于用户把 nshsnap 设为图片的默认程序（Windows 不允许程序静默修改）：注册和「设为默认看图」
   入口已就绪；系统「打开方式」/「默认应用」页里点「始终使用」这一步没能在前台会话里点过。
+
+## 许可
+
+应用代码用 MIT，见 [`LICENSE`](LICENSE)。
+
+内嵌的 PP-OCRv6 模型与字表沿用 PaddleOCR 的 Apache License 2.0：分布式
+（含二进制）请保留 [`ext/nshsnap-native/models/NOTICE.md`](ext/nshsnap-native/models/NOTICE.md)
+与同目录的 [`LICENSE-APACHE-2.0.txt`](ext/nshsnap-native/models/LICENSE-APACHE-2.0.txt)。
