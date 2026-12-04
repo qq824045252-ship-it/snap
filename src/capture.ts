@@ -1,13 +1,6 @@
-import { OffscreenCanvas } from "nsh";
-import { drawAnnotation } from "./draw";
-import {
-  bytesToBase64,
-  clampRect,
-  copyPngToClipboard,
-  recognizeImageRegion,
-  rememberCapture,
-  savePngDataUrl,
-} from "./io";
+import { Ocr } from "nshsnap-native";
+import { copyPngToClipboard, rememberCapture, savePngDataUrl } from "./io";
+import { cropCapture } from "./region";
 import type { Annotation, CaptureSession, Rect } from "./types";
 
 /** The selected pixels of a capture, annotations included, as a PNG. */
@@ -32,36 +25,9 @@ export async function composeCapture(
   rect: Rect,
   annotations: Annotation[],
 ): Promise<ComposedCapture> {
-  const area = clampRect(rect, session.width, session.height);
-  const canvas = new OffscreenCanvas(area.width, area.height);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("无法创建绘制上下文");
-  ctx.drawImage(
-    session.dataUrl,
-    area.x,
-    area.y,
-    area.width,
-    area.height,
-    0,
-    0,
-    area.width,
-    area.height,
-  );
-  if (annotations.length > 0) {
-    // The annotations were drawn in whole-screen pixels: move the origin to
-    // the crop, and draw at 1:1 so a stroke keeps its width.
-    ctx.save();
-    ctx.translate(-area.x, -area.y);
-    for (const annotation of annotations) drawAnnotation(ctx, annotation, 1);
-    ctx.restore();
-  }
-  const blob = await canvas.convertToBlob({ type: "image/png", scale: 1 });
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  return {
-    dataUrl: `data:image/png;base64,${bytesToBase64(bytes)}`,
-    width: area.width,
-    height: area.height,
-  };
+  // Rust cuts the shot out of the frame it kept and blends the marks in: the
+  // whole screen never becomes a PNG here.
+  return cropCapture(session, rect, annotations);
 }
 
 /** The text OCR reads in `rect` of the captured screen. */
@@ -70,14 +36,16 @@ export async function ocrCapture(
   rect: Rect,
   onStage?: (statusText: string) => void,
 ): Promise<{ text: string; lineCount: number }> {
-  const { lines } = await recognizeImageRegion(
-    session.dataUrl,
-    session.width,
-    session.height,
-    rect,
-    (statusText) => onStage?.(statusText),
-  );
-  return { text: lines.map((line) => line.text).join("\n").trim(), lineCount: lines.length };
+  onStage?.("准备本地 OCR…");
+  const shot = await cropCapture(session, rect);
+  onStage?.("本地识别中…");
+  const raw = await Ocr.recognize(shot.dataUrl);
+  const parsed = JSON.parse(raw) as
+    | { ok: true; lines: { text: string }[] }
+    | { ok: false; error: string };
+  if (!parsed.ok) throw new Error(parsed.error);
+  const text = parsed.lines.map((line) => line.text).join("\n").trim();
+  return { text, lineCount: parsed.lines.length };
 }
 
 /** Composes the shot (annotations included), copies it, and keeps it in 截图. */

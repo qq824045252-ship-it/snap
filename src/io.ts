@@ -6,6 +6,7 @@ import process from "process";
 import type { CanvasProps } from "nsh";
 import { ClipboardImage, Folder, Ocr, Screen, Shell } from "nshsnap-native";
 import { paintScene } from "./draw";
+import { cropCapture } from "./region";
 import type { Annotation, DetectedWindow, GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
 import {
   activeFolderPath,
@@ -638,7 +639,7 @@ export async function captureScreen() {
 
     const raw = await Screen.capture();
     const result = JSON.parse(raw) as
-      | { ok: true; dataUrl: string; width: number; height: number; windows?: DetectedWindow[] }
+      | { ok: true; id: number; width: number; height: number; windows?: DetectedWindow[] }
       | { ok: false; error: string };
     if (!result.ok) {
       if (mainWasVisibleBeforeCapture) showMainWindow();
@@ -646,7 +647,7 @@ export async function captureScreen() {
       return;
     }
     captureSession.set({
-      dataUrl: result.dataUrl,
+      id: result.id,
       width: result.width,
       height: result.height,
       windows: result.windows ?? [],
@@ -661,6 +662,9 @@ export async function captureScreen() {
 
 export function cancelCapture() {
   captureSession.set(null);
+  // The frame is the overlay's only while it is up: free it here, not when the
+  // next capture happens to replace it.
+  void Screen.release();
   // Esc in the hidden-in-the-tray state cancels the shot without pulling the
   // main window over whatever the user is doing.
   if (mainWasVisibleBeforeCapture) showMainWindow();
@@ -735,38 +739,16 @@ export async function finishCapture(
   captureSession.set(null);
 
   try {
-    let finalDataUrl = session.dataUrl;
-    let finalW = session.width;
-    let finalH = session.height;
-    let finalAnnotations = annotations;
-
-    if (rect) {
-      const clamped = clampRect(rect, session.width, session.height);
-      const isFull =
-        clamped.x === 0 &&
-        clamped.y === 0 &&
-        clamped.width === session.width &&
-        clamped.height === session.height;
-      if (!isFull) {
-        const bytes = await canvasToBytes(clamped.width, clamped.height, (ctx) => {
-          ctx.drawImage(
-            session.dataUrl,
-            clamped.x,
-            clamped.y,
-            clamped.width,
-            clamped.height,
-            0,
-            0,
-            clamped.width,
-            clamped.height,
-          );
-        });
-        finalDataUrl = `data:image/png;base64,${bytesToBase64(bytes)}`;
-        finalW = clamped.width;
-        finalH = clamped.height;
-        finalAnnotations = shiftAnnotations(annotations, -clamped.x, -clamped.y);
-      }
-    }
+    const area = rect
+      ? clampRect(rect, session.width, session.height)
+      : { x: 0, y: 0, width: session.width, height: session.height };
+    // Rust cuts the shot out of the frame it kept and blends the marks in.
+    const composed = await cropCapture(session, area, annotations);
+    const finalDataUrl = composed.dataUrl;
+    const finalW = composed.width;
+    const finalH = composed.height;
+    // The gallery keeps the marks in the shot's own pixels.
+    const finalAnnotations = shiftAnnotations(annotations, -area.x, -area.y);
 
     // A capture opens at its own pixels, not shrunk to the viewport.
     addImages([
@@ -794,6 +776,9 @@ export async function finishCapture(
   } catch (error) {
     showMainWindow();
     notify(error instanceof Error ? error.message : "裁剪截图失败", "error");
+  } finally {
+    // The screen's pixels are gone the moment the shot leaves the overlay.
+    void Screen.release();
   }
 }
 

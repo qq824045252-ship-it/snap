@@ -1,4 +1,4 @@
-import { Canvas, Clipboard, Text, View, effect, keymap, signal } from "nsh";
+import { Canvas, Clipboard, Text, View, effect, keymap, nativeComponent, signal } from "nsh";
 import type { Accessor, CanvasProps } from "nsh";
 import type { MouseEvent } from "nsh/types";
 import { Screen } from "nshsnap-native";
@@ -23,6 +23,14 @@ import { CaptureToolbar } from "./CaptureToolbar";
 import { Chip } from "./Chip";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
+
+/**
+ * The captured screen, drawn by Rust under this overlay: a Direct2D bitmap made
+ * from the frame in Rust's slot, so the pixels never become a PNG or a data URL.
+ */
+const Backdrop = nativeComponent<{ captureId: number }>("nshsnap/backdrop", {
+  props: ["captureId"],
+});
 
 interface Viewport {
   x: number;
@@ -125,27 +133,18 @@ function drawOverlay(
   /** The region the OCR mode is dragging out, in the screen image's pixels. */
   ocrRect: Rect | null,
 ) {
-  ctx.fillStyle = "#0B0C0D";
-  ctx.fillRect(0, 0, size.width, size.height);
-
   const vp = fitViewport(size.width, size.height, session.width, session.height);
-
-  // Full desktop screenshot background
-  try {
-    ctx.drawImage(session.dataUrl, vp.x, vp.y, vp.width, vp.height);
-  } catch {
-    // Fallback solid background if image decode is still warming.
-  }
-
-  // Dim mask across the whole screen
-  ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
-  ctx.fillRect(vp.x, vp.y, vp.width, vp.height);
 
   const activeRect: Rect | null = selection ?? dragRect ?? (hovered
     ? { x: hovered.x, y: hovered.y, width: hovered.width, height: hovered.height }
     : null);
 
+  // The capture itself is the native backdrop under this canvas. Dimming leaves
+  // the picked region alone by painting four bands around it, instead of the
+  // whole screen and then the picture again.
+  ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
   if (!activeRect || activeRect.width < 2 || activeRect.height < 2) {
+    ctx.fillRect(vp.x, vp.y, vp.width, vp.height);
     return;
   }
 
@@ -154,23 +153,11 @@ function drawOverlay(
   const vw = activeRect.width * vp.scale;
   const vh = activeRect.height * vp.scale;
 
-  // Reveal sharp un-dimmed capture inside active rect
-  ctx.save();
-  try {
-    ctx.drawImage(
-      session.dataUrl,
-      activeRect.x,
-      activeRect.y,
-      activeRect.width,
-      activeRect.height,
-      vx,
-      vy,
-      vw,
-      vh,
-    );
-  } catch {
-    // Ignore transient decode failure.
-  }
+  // Above, below, left and right of the shot: everything but the selection.
+  ctx.fillRect(vp.x, vp.y, vp.width, Math.max(0, vy - vp.y));
+  ctx.fillRect(vp.x, vy + vh, vp.width, Math.max(0, vp.y + vp.height - (vy + vh)));
+  ctx.fillRect(vp.x, vy, Math.max(0, vx - vp.x), vh);
+  ctx.fillRect(vx + vw, vy, Math.max(0, vp.x + vp.width - (vx + vw)), vh);
 
   // Annotations are kept in the screen image's pixels: put them through the same
   // viewport transform the picture above went through, and clip them to the shot.
@@ -701,7 +688,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         it clears the drag rect or snaps the window under the button.
       */}
       <View
-        style={{ flex: 1, cursor: "crosshair" }}
+        style={{ flex: 1, cursor: "crosshair", backgroundColor: "#0B0C0D" }}
         onLayout={(event) =>
           canvasSize.set({ width: event.bounds.size.width, height: event.bounds.size.height })
         }
@@ -712,6 +699,10 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         onTouchCancel={onTouchEnd}
         onContextMenu={onContextMenu}
       >
+        <Backdrop
+          captureId={props.session().id}
+          style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0 }}
+        />
         <Canvas
           style={{ flex: 1 }}
           draw={(ctx, size) =>

@@ -22,9 +22,16 @@ oar-ocr = { version = "0.11" }
 # `Clipboard.writeImage` only puts the registered "PNG" format on the Windows
 # clipboard, which WeChat, QQ, Office and Paint do not paste.
 [target.'cfg(target_os = "windows")'.dependencies]
+# The overlay draws the captured frame with Direct2D through this crate's
+# `NativeComponent`, so the 2560×1440 pixels never become a PNG data URL.
+nsh-platform-windows = "0.7.2"
+serde_json = "1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Security",
     "Win32_System_DataExchange",
     "Win32_System_Memory",

@@ -135,7 +135,8 @@ export interface DetectedWindow {
 }
 
 export interface CaptureSession {
-  dataUrl: string;
+  /** The frame in Rust's slot; the pixels never come over to JS. */
+  id: number;
   width: number;
   height: number;
   windows: DetectedWindow[];

@@ -5,8 +5,12 @@
 //! `nshsnap-native`'s `Ocr`, `Screen`, `Folder` and `ClipboardImage` modules.
 
 mod clipboard_image;
+mod capture;
 mod scroll_shot;
 mod shell;
+
+#[cfg(target_os = "windows")]
+mod backdrop;
 
 use clipboard_image::ClipboardImage;
 pub(crate) use base64::engine::general_purpose::STANDARD as BASE64;
@@ -32,6 +36,18 @@ fn native(registry: &mut Registry) {
         .module::<ClipboardImage>()
         .module::<Shell>()
         .module::<ScrollShot>();
+}
+
+/// The native components this crate adds: the capture overlay's backdrop.
+#[cfg(target_os = "windows")]
+#[nsh_core::element::native_components(windows)]
+fn components(components: &nsh_platform_windows::Components) {
+    // Every picture the app shows is decoded through the platform's shared
+    // image cache. Screenshots used to land in it as 2560×1440 entries that were
+    // never reused; the frame no longer goes near it, and the pictures that do
+    // stay under this ceiling instead of the 256 MiB default.
+    nsh_core::image::budget().set_limit(64 * 1024 * 1024);
+    backdrop::register(components);
 }
 
 /// Escapes a string for JSON (UTF-8 in, ASCII-safe out is not required).
@@ -180,15 +196,34 @@ pub struct Screen;
 
 #[module]
 impl Screen {
-    /// Captures the primary display plus visible top-to-bottom desktop window rects
-    /// in capture pixel coordinates:
-    /// `{"ok":true,"dataUrl":"data:image/png;base64,…","width":…,"height":…,"windows":[…]}`.
+    /// Captures the primary display into the crate's one frame slot, plus visible
+    /// top-to-bottom desktop window rects in capture pixel coordinates:
+    /// `{"ok":true,"id":…,"width":…,"height":…,"windows":[…]}`. The pixels stay
+    /// in Rust: the overlay draws them, and [`Self::crop`] cuts what leaves.
     pub async fn capture() -> String {
         match capture_inner() {
-            Ok((data_url, width, height, windows_json)) => format!(
-                "{{\"ok\":true,\"dataUrl\":\"{}\",\"width\":{},\"height\":{},\"windows\":[{}]}}",
-                data_url, width, height, windows_json
+            Ok((id, width, height, windows_json)) => format!(
+                "{{\"ok\":true,\"id\":{},\"width\":{},\"height\":{},\"windows\":[{}]}}",
+                id, width, height, windows_json
             ),
+            Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
+        }
+    }
+
+    /// Frees the captured frame. The overlay calls it as it closes, so a
+    /// screenshot costs memory only while it is on screen.
+    pub async fn release() {
+        capture::release();
+    }
+
+    /// Cuts `{"x","y","width","height","overlay"}` out of the current capture and
+    /// answers `{"ok":true,"dataUrl":"data:image/png;base64,…","width":…,"height":…}`.
+    /// `overlay` is an optional RGBA PNG of the annotations, straight alpha,
+    /// the size of the crop; it is alpha-blended over the pixels here, so only
+    /// the finished shot — never the whole screen — becomes a PNG.
+    pub async fn crop(args: String) -> String {
+        match crop_inner(&args) {
+            Ok(json) => json,
             Err(message) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message)),
         }
     }
@@ -380,12 +415,38 @@ pub(crate) fn primary_monitor_frame() -> Result<(image::RgbaImage, i32, i32, u32
     Ok((frame, x, y, width, height))
 }
 
-fn capture_inner() -> Result<(String, u32, u32, String), String> {
+fn capture_inner() -> Result<(u64, u32, u32, String), String> {
     let (frame, mon_x, mon_y, mon_w, mon_h) = primary_monitor_frame()?;
     let (width, height) = frame.dimensions();
     let windows_json = collect_windows(mon_x, mon_y, mon_w, mon_h, width, height);
-    let image = DynamicImage::ImageRgba8(frame);
-    Ok((png_data_url(&image)?, width, height, windows_json))
+    let id = capture::store(frame);
+    Ok((id, width, height, windows_json))
+}
+
+fn crop_inner(args: &str) -> Result<String, String> {
+    let request: serde_json::Value =
+        serde_json::from_str(args).map_err(|error| format!("裁剪参数无效：{error}"))?;
+    let x = request.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let y = request.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let width = request.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let height = request
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let overlay = request
+        .get("overlay")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+
+    let frame = capture::latest().ok_or_else(|| "没有正在处理的截图".to_owned())?;
+    let mut cropped = capture::crop(&frame, x, y, width, height);
+    capture::blend_overlay(&mut cropped, overlay)?;
+    let (width, height) = cropped.dimensions();
+    let data_url = png_data_url(&DynamicImage::ImageRgba8(cropped))?;
+    Ok(format!(
+        "{{\"ok\":true,\"dataUrl\":\"{}\",\"width\":{},\"height\":{}}}",
+        data_url, width, height
+    ))
 }
 
 /// Native folder picker & image scanner for one-off or pinned local folders.
