@@ -1,8 +1,8 @@
 <#
     打交付包：关掉在跑的窗口 → nsh package → 覆盖 dist\nshsnap-win64 → 打 zip。
-    入口是 native\build.cmd（这里只是它的实现）。产物地址固定，见 AGENTS.md 第 4 条：
+    入口是 build.cmd（这里只是它的实现）。产物地址固定，见 AGENTS.md 第 4 条：
 
-      native\.nsh\dist\nshsnap\    nsh package 的原始输出（exe + nsh\）
+      .nsh\dist\nshsnap\           nsh package 的原始输出（exe + nsh\）
       dist\nshsnap-win64\          交付副本（同上结构）
       dist\nshsnap-win64.zip       整包
 
@@ -19,7 +19,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Root = $PSScriptRoot
-$Repo = Split-Path $Root -Parent
+# 拆成独立仓库后，本项目就是仓库根目录（以前在 nshsnap\native）。
+$Repo = $Root
 $Stage = Join-Path $Root '.nsh\dist'
 $Native = Join-Path $Stage 'nshsnap'
 $Out = Join-Path $Repo 'dist\nshsnap-win64'

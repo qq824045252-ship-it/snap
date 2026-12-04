@@ -1,18 +1,19 @@
 # nshsnap · NSH 原生版
 
-仓库根目录是网页版（Vite + React）。这里是用 [NSH](https://nsh.dev) 重写的原生版：TSX 界面 + Rust 扩展，
-一个 `nsh` 命令跑起来，窗口是系统自己的 Win32 窗口。
+本仓库是用 [NSH](https://nsh.dev) 写的 nshsnap 原生版：TSX 界面 + Rust 扩展，
+一个 `nsh` 命令跑起来，窗口是系统自己的 Win32 窗口。它原先在 nshsnap 仓库的 `native/`
+目录里开发，2026-12 拆成独立仓库，提交历史一并保留。
 
 ## 跑起来
 
 本机用 `run.cmd`（增量构建 + 启动，绕开下面那个宿主编译问题）：
 
 ```bat
-native\run.cmd                  :: 变了才编，然后开窗口
-native\run.cmd -Force           :: 无条件重编宿主和界面
-native\run.cmd -NoBuild         :: 不编译，直接开现有产物
-native\run.cmd -Close           :: 先关掉已经开着的窗口
-native\run.cmd -WindowSize 1440x900 -Trace
+run.cmd                  :: 变了才编，然后开窗口
+run.cmd -Force           :: 无条件重编宿主和界面
+run.cmd -NoBuild         :: 不编译，直接开现有产物
+run.cmd -Close           :: 先关掉已经开着的窗口
+run.cmd -WindowSize 1440x900 -Trace
 ```
 
 它分两条腿增量，产物位置固定：
@@ -162,7 +163,7 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   `OpenWithProgids`），并补上 `RegisteredApplications` + `Capabilities\FileAssociations`，所以它也出现在
   「设置 → 默认应用」里；右键图片还有「用 nshsnap 打开」。双击或「打开方式」启动时，文件路径经
   `Application.on("openFiles")` 到达（已在跑时经 `secondInstance` 转交），应用按绝对路径读图并切到「图片」分页；
-  同一个路径不会重复入列，只选中已有那张。`native\run.cmd` 的开发宿主（`target\debug`）**不注册**任何系统关联，
+  同一个路径不会重复入列，只选中已有那张。`run.cmd` 的开发宿主（`target\debug`）**不注册**任何系统关联，
   避免关联指向会被覆盖的调试 exe。
   Windows 不允许程序静默改默认看图程序（`UserChoice` 有校验），所以顶栏给一个「设为默认看图」入口：
   有本地图片时打开系统的「打开方式」（勾选「始终使用」即可），否则打开「默认应用」页，由用户自己确认一次。
@@ -216,7 +217,7 @@ static PP_OCRV6_DICT: &str = include_str!("../models/ppocrv6_dict.txt");
 它不碰网络也不读磁盘上的模型，只构造引擎跑一次推理。
 
 ```bash
-cd native/ext/nshsnap-native && cargo test --offline --lib
+cd ext/nshsnap-native && cargo test --offline --lib
 ```
 
 ## nsh.json 里的能力声明

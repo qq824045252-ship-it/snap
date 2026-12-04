@@ -1,6 +1,6 @@
-﻿<#
+<#
     让宿主 exe 和界面 bundle 都是最新的，然后把 nshsnap 开起来。
-    入口是 native\run.cmd（这里只是它的实现）。
+    入口是 run.cmd（这里只是它的实现）。
 
     这台机器上 `nsh run` / `nsh build` 编「宿主」会挂在 E0463（AGENTS.md 第 3 条），
     所以分两条腿走：

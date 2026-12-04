@@ -82,7 +82,7 @@ mod imp {
             .map(|path| path.to_string_lossy().into_owned())
     }
 
-    /// `nsh package` runs the app in its own exe; `nsh run` and `native\run.cmd`
+    /// `nsh package` runs the app in its own exe; `nsh run` and `run.cmd`
     /// run a host under `target\debug`, which must not own associations.
     fn packaged() -> bool {
         exe_path()
