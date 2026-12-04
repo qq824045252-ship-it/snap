@@ -6,6 +6,7 @@
 
 mod clipboard_image;
 mod scroll_shot;
+mod shell;
 
 use clipboard_image::ClipboardImage;
 pub(crate) use base64::engine::general_purpose::STANDARD as BASE64;
@@ -16,6 +17,7 @@ use oar_ocr::core::ModelSource;
 use oar_ocr::domain::TextDetectionConfig;
 use oar_ocr::prelude::{OAROCR, OAROCRBuilder};
 use scroll_shot::ScrollShot;
+use shell::Shell;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -28,6 +30,7 @@ fn native(registry: &mut Registry) {
         .module::<Screen>()
         .module::<Folder>()
         .module::<ClipboardImage>()
+        .module::<Shell>()
         .module::<ScrollShot>();
 }
 

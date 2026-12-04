@@ -10,8 +10,12 @@ import {
   cancelCapture,
   captureScreen,
   hideMainWindow,
+  imagePathsFromArgs,
+  openImagePaths,
+  refreshImageDefault,
+  registerImageApp,
   registerCaptureShortcut,
-  restorePinnedFolders,
+  restorePinned,
   savePng,
   showMainWindow,
 } from "./src/io";
@@ -31,7 +35,20 @@ function setupBackgroundService() {
   Application.setQuitMode("explicit");
 
   Application.on("reopen", () => showMainWindow());
-  Application.on("secondInstance", () => showMainWindow());
+  Application.on("secondInstance", ({ args, cwd }) => {
+    showMainWindow();
+    const files = imagePathsFromArgs(args, cwd);
+    if (files.length > 0) void openImagePaths(files);
+  });
+  // A double-click, "Open with" or a drop on the exe: Windows launches the app
+  // with the file's path, or hands it to the one already running.
+  Application.on("openFiles", ({ paths }) => {
+    showMainWindow();
+    void openImagePaths(paths);
+  });
+
+  // Packaged builds add themselves to Open With and Settings > Default apps.
+  void registerImageApp();
 
   void Application.launchAtLogin()
     .then((enabled) => launchAtLogin.set(enabled))
@@ -45,6 +62,9 @@ function setupBackgroundService() {
   effect(() => {
     const autoStart = launchAtLogin();
     const shortcutText = captureShortcutLabel();
+    // A long shot runs with the overlay off the screen: the tooltip is where
+    // its progress can be seen while it scrolls.
+    const running = scrollShotStatus();
     Tray.set({
       icon: trayIcon,
       tooltip: running
@@ -66,9 +86,6 @@ function setupBackgroundService() {
         {
           label: "开机自启动",
           checked: autoStart,
-    // A long shot runs with the overlay off the screen: the tooltip is where
-    // its progress can be seen while it scrolls.
-    const running = scrollShotStatus();
           onSelect: () => {
             const next = !launchAtLogin();
             void Application.setLaunchAtLogin(next)
@@ -149,8 +166,8 @@ function Toast() {
 }
 
 function App() {
-  // Restore any pinned local folders saved in Storage.
-  void restorePinnedFolders();
+  // Restore the folders and single pictures pinned in Storage.
+  void restorePinned();
 
   // Alt+A works from any app, including while this window is in the background.
   void registerCaptureShortcut();
@@ -224,6 +241,11 @@ function Root() {
         // so the loaded model and the gallery stay in memory.
         closeOnPress={false}
         onClosePress={hideMainWindow}
+        onFocusChange={({ focused }) => {
+          // The user may have changed the default image app in Settings or in
+          // an Open With dialog while this window was in the background.
+          if (focused) void refreshImageDefault();
+        }}
         ref={(win) => {
           // Opened from a terminal, the window can come up behind it; take the
           // keyboard so the in-app shortcuts work without a click first.

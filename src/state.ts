@@ -1,4 +1,4 @@
-import { Image, computed, signal } from "nsh";
+import { Image, Storage, computed, signal } from "nsh";
 import type { PixelSize } from "nsh/types";
 import type {
   Annotation,
@@ -8,6 +8,7 @@ import type {
   ImportedImage,
   OcrLine,
   OcrState,
+  PinnedImageRecord,
   Preset,
   Pt,
   Rect,
@@ -16,7 +17,7 @@ import type {
 import pavilionDusk from "../assets/pavilion_dusk.jpg";
 import studioDesk from "../assets/studio_desk.jpg";
 
-export type GalleryFilter = "all" | "images" | "folders" | "capture";
+export type GalleryFilter = "images" | "folders" | "capture";
 
 export const items = signal<GalleryItem[]>([]);
 export const folders = signal<ImportedFolder[]>([]);
@@ -25,7 +26,7 @@ export const activeId = signal<string | null>(null);
 export const captureSession = signal<CaptureSession | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
 export const galleryCollapsed = signal(false);
-export const galleryFilter = signal<GalleryFilter>("all");
+export const galleryFilter = signal<GalleryFilter>("images");
 export const tool = signal<Tool>("arrow");
 /** Each tool's preset: the style the next mark of that tool is drawn with. */
 export const toolPresets = signal<Partial<Record<Tool, Preset>>>({
@@ -60,19 +61,18 @@ export const stageSize = signal({ width: 0, height: 0 });
 export const canUndo = signal(false);
 export const canRedo = signal(false);
 
+/** Whether Windows opens images with nshsnap now (`null`: not known or not a packaged app). */
+export interface ImageDefaultState {
+  packaged: boolean;
+  allDefault: boolean;
+  defaultFor: string[];
+}
+
+export const imageDefault = signal<ImageDefaultState | null>(null);
+
 export const toast = signal<{ text: string; tone: "info" | "success" | "error" } | null>(null);
 /** The last thing the app did, kept in the status pill so it stays readable. */
 export const lastMessage = signal("");
-
-export const activeItem = computed(() => items().find((item) => item.id === activeId()) ?? null);
-export const activeIndex = computed(() => items().findIndex((item) => item.id === activeId()));
-export const activeFolder = computed(
-  () => folders().find((entry) => entry.path === activeFolderPath()) ?? null,
-);
-
-export const filteredItems = computed(() => {
-  const filter = galleryFilter();
-  const list = items();
 /**
  * A long screenshot is running: the overlay is off the screen while it scrolls,
  * so the tray tooltip and the capture hotkey are how it can be seen and stopped.
@@ -92,7 +92,16 @@ export function setScrollShotStop(hook: (() => void) | null) {
 export function requestScrollShotStop() {
   scrollShotStop?.();
 }
-  if (filter === "all") return list;
+
+export const activeItem = computed(() => items().find((item) => item.id === activeId()) ?? null);
+export const activeIndex = computed(() => items().findIndex((item) => item.id === activeId()));
+export const activeFolder = computed(
+  () => folders().find((entry) => entry.path === activeFolderPath()) ?? null,
+);
+
+export const filteredItems = computed(() => {
+  const filter = galleryFilter();
+  const list = items();
   if (filter === "images") {
     return list.filter((item) => !item.folderPath && item.source !== "capture");
   }
@@ -173,6 +182,8 @@ export function addImages(
     annotations: image.annotations ?? [],
     ocr: emptyOcr(),
     folderPath: image.folderPath,
+    filePath: image.filePath,
+    pinned: image.pinned,
   }));
   for (const item of created) openMode.set(item.id, mode);
   items.set([...created, ...items()]);
@@ -220,6 +231,9 @@ export function replaceFolderImages(
     annotations: [],
     ocr: emptyOcr(),
     folderPath: folder.path,
+    filePath: image.filePath,
+    // A folder is pinned as a whole: its pictures have no pin state of their own.
+    pinned: false,
   }));
 
   const kept = items().filter((item) => item.folderPath !== folder.path);
@@ -240,6 +254,86 @@ export function setFolderPinned(path: string, pinned: boolean) {
   );
 }
 
+const PINNED_IMAGES_KEY = "nshsnap.pinnedImages.v2";
+const LEGACY_PINNED_IMAGES_KEY = "nshsnap.pinnedImages.v1";
+
+/** The pictures kept across launches: loose files and pinned captures. */
+export async function pinnedImages(): Promise<PinnedImageRecord[]> {
+  try {
+    const raw = await Storage.getItem(PINNED_IMAGES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const records: PinnedImageRecord[] = [];
+      for (const entry of parsed) {
+        if (typeof entry === "string" && entry.length > 0) {
+          records.push({ path: entry });
+        } else if (entry && typeof entry === "object") {
+          const value = entry as { path?: unknown; capture?: unknown; name?: unknown };
+          if (typeof value.path !== "string" || value.path.length === 0) continue;
+          const record: PinnedImageRecord = { path: value.path };
+          if (value.capture === true) record.capture = true;
+          if (typeof value.name === "string") record.name = value.name;
+          records.push(record);
+        }
+      }
+      return records;
+    }
+    // The first version stored bare paths; they were all loose image files.
+    const legacy = await Storage.getItem(LEGACY_PINNED_IMAGES_KEY);
+    if (!legacy) return [];
+    const parsed = JSON.parse(legacy) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((path): path is string => typeof path === "string" && path.length > 0)
+      .map((path) => ({ path }));
+  } catch {
+    // Corrupt storage or a headless environment without Storage.
+    return [];
+  }
+}
+
+async function savePinnedImages() {
+  const records: PinnedImageRecord[] = items()
+    .filter((item) => item.pinned && item.filePath)
+    .map((item) => ({
+      path: item.filePath!,
+      ...(item.source === "capture" ? { capture: true, name: item.name } : {}),
+    }));
+  try {
+    await Storage.setItem(PINNED_IMAGES_KEY, JSON.stringify(records));
+  } catch {
+    // Best-effort persistence.
+  }
+}
+
+/**
+ * Pins or unpins one loose picture and writes the set to Storage. `filePath`
+ * is the file backing it: a capture has none until it is pinned, and unpinning
+ * one passes `null` so the copy's path does not linger on the item.
+ */
+export async function setImagePinned(
+  id: string,
+  pinned: boolean,
+  announce = true,
+  filePath?: string | null,
+) {
+  const target = items().find((item) => item.id === id);
+  if (!target) return;
+  const nextPath = filePath === null ? undefined : (filePath ?? target.filePath);
+  if (pinned && !nextPath) return;
+  if (!pinned && !target.filePath) return;
+  patchItem(id, (item) => ({ ...item, pinned, filePath: nextPath }));
+  if (announce) {
+    if (pinned) {
+      notify(`已钉住「${target.name}」，下次启动自动打开`, "success");
+    } else {
+      notify(`已取消钉住「${target.name}」`, "info");
+    }
+  }
+  await savePinnedImages();
+}
+
 export function removeFolderState(path: string) {
   const nextFolders = folders().filter((entry) => entry.path !== path);
   folders.set(nextFolders);
@@ -256,7 +350,11 @@ export function removeFolderState(path: string) {
   for (const id of removedIds) historyMap.delete(id);
 
   const rest = items().filter((item) => item.folderPath !== path);
+  const hadPinned = items().some(
+    (item) => item.folderPath === path && item.pinned && item.filePath,
+  );
   items.set(rest);
+  if (hadPinned) void savePinnedImages();
 
   if (activeId() !== null && removedIds.has(activeId()!)) {
     const visible = filteredItems();
@@ -281,6 +379,7 @@ export function deleteItem(id: string) {
   const target = items().find((item) => item.id === id);
   const rest = items().filter((item) => item.id !== id);
   items.set(rest);
+  if (target?.pinned && target.filePath) void savePinnedImages();
   if (target?.folderPath) {
     const remainingCount = rest.filter((item) => item.folderPath === target.folderPath).length;
     folders.set(

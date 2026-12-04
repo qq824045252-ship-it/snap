@@ -1,12 +1,18 @@
-import { Image, Scroll, Text, View } from "nsh";
+import { Image, Scroll, Text, View, platform } from "nsh";
 import type { Accessor } from "nsh";
 import type { GalleryItem, ImportedFolder, Source } from "../types";
-import { importFolder, importImages, removeFolder, togglePinFolder } from "../io";
+import {
+  deleteGalleryItem,
+  importFolder,
+  importImages,
+  removeFolder,
+  togglePinFolder,
+  togglePinImage,
+} from "../io";
 import {
   activeFolder,
   activeFolderPath,
   activeId,
-  deleteItem,
   filteredItems,
   folders,
   galleryCollapsed,
@@ -24,11 +30,52 @@ const SOURCE_LABEL: Record<Source, string> = {
 };
 
 const FILTER_TABS: { id: GalleryFilter; label: string }[] = [
-  { id: "all", label: "全部" },
   { id: "images", label: "图片" },
   { id: "folders", label: "文件夹" },
   { id: "capture", label: "截图" },
 ];
+
+/** A small pin toggle, shared by folder rows and picture rows. */
+function PinButton(props: { pinned: Accessor<boolean>; onPress: () => void }) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.pinned() ? "取消钉住" : "钉住，下次启动仍自动打开"}
+      tooltip={
+        <Text style={{ fontSize: 11, color: "#E3E3E3" }}>
+          {props.pinned() ? "取消钉住" : "钉住，下次启动还在"}
+        </Text>
+      }
+      onPress={props.onPress}
+      style={{
+        width: 20,
+        height: 20,
+        borderRadius: 10,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: "transparent",
+        cursor: "pointer",
+      }}
+      hoverStyle={{
+        backgroundColor: "#2A2C2E",
+      }}
+      activeStyle={{ opacity: 0.7 }}
+    >
+      <Text
+        style={{
+          // Windows' own pin glyph (Segoe MDL2 Assets) is drawn and hinted for
+          // this size; elsewhere the emoji carries the same meaning.
+          fontFamily: platform.os === "windows" ? "Segoe MDL2 Assets" : undefined,
+          fontSize: 13,
+          lineHeight: 13,
+          color: props.pinned() ? "#A8C7FA" : "#8E918F",
+        }}
+      >
+        {platform.os === "windows" ? "\uE840" : "📌"}
+      </Text>
+    </View>
+  );
+}
 
 function FilterTab(props: { id: GalleryFilter; label: string }) {
   return (
@@ -111,33 +158,10 @@ function FolderRow(props: { folder: Accessor<ImportedFolder> }) {
         </Text>
       </View>
 
-      <View
-        role="button"
+      <PinButton
+        pinned={() => props.folder().pinned}
         onPress={() => void togglePinFolder(props.folder().path)}
-        style={{
-          height: 22,
-          paddingLeft: 8,
-          paddingRight: 8,
-          borderRadius: 999,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: props.folder().pinned ? "#A8C7FA" : "#282A2C",
-          cursor: "pointer",
-        }}
-        hoverStyle={{
-          backgroundColor: props.folder().pinned ? "#C2D9FF" : "#333537",
-        }}
-      >
-        <Text
-          style={{
-            fontSize: 10.5,
-            fontWeight: 600,
-            color: props.folder().pinned ? "#062E6F" : "#C4C7C5",
-          }}
-        >
-          {props.folder().pinned ? "已钉" : "钉住"}
-        </Text>
-      </View>
+      />
 
       <View
         role="button"
@@ -232,9 +256,17 @@ function Thumb(props: { item: Accessor<GalleryItem> }) {
         </View>
       </View>
 
+      {/* Loose pictures (files and captures) can stay; a folder's pictures follow the folder. */}
+      <If when={!props.item().folderPath && props.item().source !== "sample"}>
+        <PinButton
+          pinned={() => props.item().pinned === true}
+          onPress={() => void togglePinImage(props.item().id)}
+        />
+      </If>
+
       <View
         role="button"
-        onPress={() => deleteItem(props.item().id)}
+        onPress={() => void deleteGalleryItem(props.item().id)}
         style={{
           width: 24,
           height: 24,
@@ -416,9 +448,7 @@ export function Gallery() {
                   const selected = activeFolder();
                   return selected ? `图库 · ${selected.name}` : "图库 · 全部文件夹";
                 }
-                if (filter === "images") return "图库 · 单张图片";
-                if (filter === "capture") return "图库 · 截图";
-                return "图库";
+                return filter === "capture" ? "图库 · 截图" : "图库 · 单张图片";
               })()}
             </Text>
             <Text style={{ fontSize: 10.5, color: "#7C8085" }}>{`${filteredItems().length} 张`}</Text>

@@ -5,6 +5,14 @@
   "build": 1,
   "icon": "assets/icon.png",
   "singleInstance": true,
+  "fileTypes": [
+    {
+      "name": "图片",
+      "extensions": ["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+      "mimeTypes": ["image/png", "image/jpeg", "image/webp", "image/bmp", "image/gif"],
+      "role": "viewer"
+    }
+  ],
   "dependencies": {
     "nshsnap-native": {
       "path": "ext/nshsnap-native"

@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
-import { captureScreen } from "../io";
-import { activeItem, ocrMode, view } from "../state";
+import { becomeDefaultViewer, captureScreen } from "../io";
+import { activeItem, imageDefault, ocrMode, view } from "../state";
 import { Chip } from "./Chip";
 
 function ModeTab(props: { id: "viewer" | "annotate"; label: string }) {
@@ -96,6 +96,16 @@ export function TopBar() {
 
       {/* Zone 3: Primary capture action */}
       <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+        <If when={imageDefault()}>
+          {(state) => (
+            <If
+              when={!state().allDefault}
+              else={<Text style={{ fontSize: 11.5, color: "#81C995" }}>默认看图</Text>}
+            >
+              <Chip label="设为默认看图" tone="subtle" onPress={() => void becomeDefaultViewer()} />
+            </If>
+          )}
+        </If>
         <Chip label="截图" tone="primary" onPress={() => void captureScreen()} />
       </View>
     </View>

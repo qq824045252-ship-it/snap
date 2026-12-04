@@ -92,9 +92,11 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `src/draw.ts` | 一个绘制函数同时服务屏幕与导出：图片、标注、草稿、OCR 高亮、选区 |
 | `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、剪贴板 |
 | `src/capture.ts` | 截图覆层用到的合成与动作：裁选区 + 画标注、选区 OCR、复制、保存 |
+| `src/scrollshot.ts` | 长截图（滚动截图）的取帧循环：藏覆层、滚一次、等画面停住、拼一帧、结束时入库 |
 | `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`icons`、`Chip` |
 | `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize`、`Screen.capture`、`Folder.*` 与 `ClipboardImage.write`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
 | `ext/nshsnap-native/src/clipboard_image.rs` | 剪贴板多格式写图（`CF_DIBV5` / `CF_DIB` / `PNG`），见下面「剪贴板」一节 |
+| `ext/nshsnap-native/src/scroll_shot.rs` | 长截图的原生一半：`ScrollShot.begin/scroll/stable/step/finish`、滚轮注入与逐帧拼接（行签名对齐） |
 | `ext/nshsnap-native/models/` | PP-OCRv6 Small 的两个 `.onnx`（det 9.88 MB、rec 21.2 MB）与 `ppocrv6_dict.txt`，`include_bytes!` / `include_str!` 编进二进制；来源、校验值与许可见 [`models/NOTICE.md`](ext/nshsnap-native/models/NOTICE.md) |
 
 ## 功能
@@ -115,7 +117,7 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   悬停高亮窗口、单击选中该窗口、拖出自定义区域。选区确定后**工具条贴着选区出现**
   （默认在选区下方；下方放不下就翻到上方，两边都不够才钉在屏幕底边），左边与选区对齐、
   永远在屏幕内。工具条是**一行图标**：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字、
-  撤销 / 重做 / 清空，再接 `去标注`、`重选`、`框选 OCR`、`复制`、`保存`、`取消`；
+  撤销 / 重做 / 清空，再接 `去标注`、`重选`、`框选 OCR`、`长截图`、`复制`、`保存`、`取消`；
   **属性行在工具行下面一行**，内容跟着当前工具走：先是当前工具的预设，再是颜色，最后是线宽
   （文字工具最前面多一个「文字内容」输入框，字号预设代替线宽；序号工具多一个序号重置）。
   都在同一行里，所以工具条高度恒定。图标不是图片资源，而是 `src/components/icons.ts` 用 Canvas
@@ -126,8 +128,21 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   在选区里拖一个小框就识别那块文字并复制，识别完仍留在该模式，可以接着拖下一个框；
   点任一工具就退出该模式。`复制` 会先合成「选区 + 标注」再进剪贴板，
   `保存` 落 `~/Pictures/nshsnap/`，两者都会把这张图留在「截图」分组；`去标注` 带着已有标注进主窗口标注器。
-  `Enter` 复制（没有选区就整屏）；`Esc` 或工具条的 `取消` 才退出，右键不退出（只吞掉事件）。
+   `Enter` 复制（没有选区就整屏）；`Esc` 或工具条的 `取消` 才退出，右键不退出（只吞掉事件）。
   结果进「截图」分组。
+- 长截图（滚动截图）：选区定了之后点工具条上的 `长截图`（就在 `框选 OCR` 与 `复制` 之间）。
+  覆层先退出屏幕——`Screen.capture` 抓的是桌面本身，覆层留在上面就会被抓进去——然后由原生侧
+  一格一格地滚、一帧一帧地接：发一个 `MOUSEEVENTF_WHEEL`，等画面停住（连续两次截图逐像素一致），
+  截当前选区，用**行签名**和上一帧对齐，只把底部新出现的那一段接到长图后面。所以浏览器那种
+  带缓动的平滑滚动不会把帧截在动画中间。滚轮格数按实测位移自适应（保持在视口高度的 8%–65%），
+  选区顶部/底部一直不动的横条（聊天输入框、页脚工具条）只留一次。
+  结束条件：内容滚到底（连续两帧不动）、连续三帧对不上、高度到 16000px、或按 `Esc`
+  （跑的时候临时注册成全局快捷键，此时覆层不在屏幕上，没有别的窗口能收到它）。
+  结束时把已接好的部分写进 `~/Pictures/nshsnap/longshot_nshsnap_<时间>.png`、留在「截图」分组、
+  按适应窗口打开，并提示帧数与尺寸；运行中托盘提示会显示「已 N 帧 · Mpx」。
+  长图是重新截的原始像素：覆层里已经画好的标注不会带进去。
+  要点：只能滚**鼠标指针所在窗口**里的内容，所以选区要框住会滚的那块内容区域；
+  相邻两帧至少要有 30% 的纵向重叠（原生侧按 30% 最小重叠判定），滚太快的页面会以 `nomatch` 收场。
   **截完按 1:1 打开**（工具条的 `100%`），不自动缩进窗口——之前默认「适应窗口」，
   2560 宽的截图塞进 1300 的窗口就是 45%，屏幕上的清晰文字一进来就糊，这是最容易误判成
   「截图糊了」的地方。要整张看再点「适应」，其它图片（打开/导入的）仍然默认适应窗口。
@@ -142,6 +157,24 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   托盘图标（`assets/tray.svg`，SVG 模板，跟随 Windows / macOS 深浅色任务栏）左键唤出并聚焦主窗口，
   右键菜单是「自定义截图 / 显示主窗口 / 开机自启动（勾选）/ 退出」。`nsh.json` 的
   `"singleInstance": true` 让重复启动只唤起已在跑的那个实例，不开第二个进程。
+- 从系统直接打开图片：`nsh.json` 的 `fileTypes` 声明 png / jpg / jpeg / webp / bmp / gif。
+  **打包版**每次启动会把自己注册进 Windows 的「打开方式」（`HKCU\Software\Classes\<ProgID>` 与各扩展名的
+  `OpenWithProgids`），并补上 `RegisteredApplications` + `Capabilities\FileAssociations`，所以它也出现在
+  「设置 → 默认应用」里；右键图片还有「用 nshsnap 打开」。双击或「打开方式」启动时，文件路径经
+  `Application.on("openFiles")` 到达（已在跑时经 `secondInstance` 转交），应用按绝对路径读图并切到「图片」分页；
+  同一个路径不会重复入列，只选中已有那张。`native\run.cmd` 的开发宿主（`target\debug`）**不注册**任何系统关联，
+  避免关联指向会被覆盖的调试 exe。
+  Windows 不允许程序静默改默认看图程序（`UserChoice` 有校验），所以顶栏给一个「设为默认看图」入口：
+  有本地图片时打开系统的「打开方式」（勾选「始终使用」即可），否则打开「默认应用」页，由用户自己确认一次。
+  已是默认时该位置显示「默认看图」。默认状态在窗口重新获得焦点时重新读取。
+- 图片钉住：只有**散图**有钉住按钮——单独打开的图片（有文件路径）和「截图」栏里的截图。
+  文件夹里的图片跟随文件夹，没有自己的钉住状态；钉住文件夹就是把整组保留。
+  图标是 13px 的小图钉（Windows 用 `Segoe MDL2 Assets` 的 `E840`，未钉灰、已钉蓝，悬停显示
+  「钉住 / 取消钉住」），不占文件名的地方。本地散图的路径写进 `Storage` 的
+  `nshsnap.pinnedImages.v2`（`{ path, capture?, name? }`，兼容旧的 v1 纯路径列表）；截图钉住时先把
+  PNG 复制到 app 数据目录的 `pinned/`，再记一条 `capture: true`。启动时按路径恢复：本地图回「图片」，
+  截图回「截图」；取消钉住或删除截图会删掉副本。图库分栏是「图片 / 文件夹 / 截图」三栏（原来的
+  「全部」去掉了）：散图、文件夹里的图、截图各归各的。
 - 应用图标：`"icon": "assets/icon.png"`（1024² PNG），exe、任务栏和 Alt-Tab 用它。
 - 导出：PNG 写入 `~/Pictures/nshsnap/`，OCR 文本写入同名 `.txt`，图像或文字可进剪贴板。
 
@@ -224,6 +257,10 @@ cd native/ext/nshsnap-native && cargo test --offline --lib
   （`cargo test --offline --lib -- --ignored` 手动跑，会覆盖系统剪贴板）。
 - 单实例与图标（`nsh package --target windows` 打出来的 `shsnap.exe`）：第二次启动 5 秒内自行退出、
   第一个实例的主窗口被唤出；exe / 任务栏图标是 `assets/icon.png` 那一版。
+- 从系统打开与钉住（2026-12-03）：打包版第二次启动带 `pavilion_dusk.jpg` 的绝对路径，窗口切到该图并显示
+  「已打开 1 张图片」；重复打开同一路径不新增副本，只选中原来那张；`nshsnap.pinnedImages.v1` 预置后重启，
+  图片出现在图库顶部并标「已钉」。注册表里 `.png\OpenWithProgids` 只有 runner 的 ProgID，
+  `RegisteredApplications` / `Capabilities\FileAssociations` / 右键菜单都已写入。
 
 > [!NOTE]
 > 更早的记录里有一条「整图 OCR 跑通，`ocrs` 返回结果」，那是旧实现（`ocrs` + `.rten`）的结论。
@@ -241,3 +278,5 @@ cd native/ext/nshsnap-native && cargo test --offline --lib
 - 主窗口「标注」页的切换、文字标注输入框还没在真实窗口里完整走过一遍。
 - `nsh run --target web` 在本机不可用：wasm 目标需要 clang，本机没装。
 - 马赛克 / 高斯模糊没有实现：Canvas 读不到像素（无 `getImageData`），要做需在 Rust 侧补。
+- 真实双击取决于用户把 nshsnap 设为图片的默认程序（Windows 不允许程序静默修改）：注册和「设为默认看图」
+  入口已就绪；系统「打开方式」/「默认应用」页里点「始终使用」这一步没能在前台会话里点过。

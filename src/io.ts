@@ -1,33 +1,71 @@
-import { Clipboard, Image, OffscreenCanvas, Picker, Storage } from "nsh";
+import { Clipboard, Image, OffscreenCanvas, Storage } from "nsh";
 import { GlobalShortcut, Window } from "nsh/desktop";
 import * as fs from "fs/promises";
 import * as os from "os";
+import process from "process";
 import type { CanvasProps } from "nsh";
-import { ClipboardImage, Folder, Ocr, Screen } from "nshsnap-native";
+import { ClipboardImage, Folder, Ocr, Screen, Shell } from "nshsnap-native";
 import { paintScene } from "./draw";
 import type { Annotation, DetectedWindow, GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
 import {
+  activeFolderPath,
   activeItem,
   addImages,
   captureSession,
+  deleteItem,
   folders,
   galleryFilter,
+  imageDefault,
+  items,
   notify,
   ocrMode,
+  pinnedImages,
   removeFolderState,
   replaceFolderImages,
+  requestScrollShotStop,
+  scrollShotActive,
   selectItem,
   setFolderPinned,
+  setImagePinned,
   setOcr,
   view,
 } from "./state";
 
-  requestScrollShotStop,
-  scrollShotActive,
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 
-const IMAGE_FILTER = { name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] };
+const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 const PINNED_FOLDERS_KEY = "nshsnap.pinnedFolders.v1";
+
+/** Whether a path names an image this app opens. */
+export function isImagePath(path: string): boolean {
+  const clean = path.split(/[?#]/)[0] ?? path;
+  const extension = clean.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_EXTENSIONS.includes(extension);
+}
+
+/** A path key that compares equal for `C:\A.png` and `c:/a.png`. */
+function pathKey(path: string): string {
+  return path.replace(/\//g, "\\").toLowerCase();
+}
+
+/**
+ * The image files a launch's arguments name: absolute ones as they are, relative
+ * ones resolved against `cwd`. Windows hands a double-clicked file to the app as
+ * a quoted argument to the command its ProgID registers.
+ */
+export function imagePathsFromArgs(args: string[], cwd: string): string[] {
+  const found: string[] = [];
+  for (const raw of args) {
+    if (!raw || raw.startsWith("-")) continue;
+    let path = raw.replace(/^"(.*)"$/, "$1");
+    if (!/^[A-Za-z]:[\\/]/.test(path) && !path.startsWith("\\\\")) {
+      if (!cwd) continue;
+      path = `${cwd.replace(/[\\/]+$/, "")}\\${path}`;
+    }
+    if (isImagePath(path)) found.push(path);
+  }
+  return found;
+}
 
 export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -170,33 +208,131 @@ async function renderComposed(item: GalleryItem): Promise<Uint8Array> {
   );
 }
 
-export async function importImages() {
+interface ReadImage {
+  name: string;
+  src: string;
+  width: number;
+  height: number;
+  filePath: string;
+}
+
+/** Paths a call is already reading, so two reports of one open cannot duplicate. */
+const openingPaths = new Set<string>();
+
+/** Reads one image file through the native module (no fs capability needed). */
+async function readImageFile(path: string): Promise<ReadImage | null> {
+  const raw = await Folder.read(path);
+  const parsed = JSON.parse(raw) as
+    | { ok: true; dataUrl: string }
+    | { ok: false; error: string };
+  if (!parsed.ok) {
+    console.warn(`read image failed (${path}): ${parsed.error}`);
+    return null;
+  }
+  const size = await Image.getSize(parsed.dataUrl);
+  return {
+    name: path.split(/[\\/]/).pop() || path,
+    src: parsed.dataUrl,
+    width: size.width,
+    height: size.height,
+    filePath: path,
+  };
+}
+
+/**
+ * Opens image files by their paths: the ones already in the gallery are only
+ * selected, the rest are read from disk. This is what a double-click, an Open
+ * With or a second launch hands the app, so it shows the window and switches to
+ * the 图片 tab.
+ */
+export async function openImagePaths(paths: string[]): Promise<number> {
+  const wanted: string[] = [];
+  const claimed = new Set<string>();
+  let busy = false;
+  for (const path of paths) {
+    if (!path || !isImagePath(path)) continue;
+    const key = pathKey(path);
+    if (claimed.has(key)) continue;
+    // openFiles and secondInstance can both report one double-click; only one
+    // call reads the file, the other returns without a second copy.
+    if (openingPaths.has(key)) {
+      busy = true;
+      continue;
+    }
+    openingPaths.add(key);
+    claimed.add(key);
+    wanted.push(path);
+  }
+  if (wanted.length === 0) {
+    if (!busy) notify("没有可打开的图片", "error");
+    return 0;
+  }
+
   try {
-    const picked = await Picker.pickFiles({ multiple: true, filters: [IMAGE_FILTER] });
-    const accepted: { name: string; src: string; width: number; height: number }[] = [];
-    for (const file of picked) {
-      if (file.status !== "read" || !file.file) continue;
-      const bytes = new Uint8Array(await file.file.arrayBuffer());
-      const mime = file.type && file.type.startsWith("image/") ? file.type : "image/png";
-      const url = `data:${mime};base64,${bytesToBase64(bytes)}`;
+    const byPath = new Map<string, GalleryItem>();
+    for (const item of items()) {
+      if (item.filePath) byPath.set(pathKey(item.filePath), item);
+    }
+
+    const accepted: ImportedImage[] = [];
+    const failed: string[] = [];
+    let firstExisting: string | null = null;
+    for (const path of wanted) {
+      const existing = byPath.get(pathKey(path));
+      if (existing) {
+        if (!firstExisting) firstExisting = existing.id;
+        continue;
+      }
       try {
-        const size = await Image.getSize(url);
-        accepted.push({ name: file.name, src: url, width: size.width, height: size.height });
+        const read = await readImageFile(path);
+        if (read) accepted.push({ ...read, source: "local" });
+        else failed.push(path);
       } catch {
-        // Not an image this platform decodes: skip it, the rest still open.
+        failed.push(path);
       }
     }
-    if (accepted.length === 0) {
-      notify(picked.length === 0 ? "未选择图片" : "选中的文件不是图片", "error");
-      return;
+
+    if (accepted.length === 0 && firstExisting === null) {
+      notify("图片打不开：格式不支持或文件已不存在", "error");
+      return 0;
     }
-    addImages(accepted);
-    if (galleryFilter() === "folders" || galleryFilter() === "capture") {
+    if (accepted.length > 0) addImages(accepted, firstExisting === null);
+    if (firstExisting) selectItem(firstExisting);
+
+    const existingItem = firstExisting
+      ? items().find((item) => item.id === firstExisting)
+      : null;
+    if (existingItem?.folderPath) {
+      // A file the folder already brought in: show the tab that lists it.
+      activeFolderPath.set(existingItem.folderPath);
+      galleryFilter.set("folders");
+    } else {
       galleryFilter.set("images");
     }
     view.set("viewer");
     ocrMode.set(false);
-    notify(`已打开 ${accepted.length} 张图片`, "success");
+    showMainWindow();
+    const total = accepted.length + (firstExisting ? 1 : 0);
+    notify(
+      failed.length > 0 ? `已打开 ${total} 张，${failed.length} 张读不了` : `已打开 ${total} 张图片`,
+      failed.length > 0 ? "info" : "success",
+    );
+    return total;
+  } finally {
+    for (const key of claimed) openingPaths.delete(key);
+  }
+}
+
+/** The picker half of 打开图片: paths first, so each picture stays pinnable. */
+export async function importImages() {
+  try {
+    const raw = await Folder.pickFiles();
+    const parsed = JSON.parse(raw) as
+      | { ok: true; paths: string[] }
+      | { ok: false; error: string };
+    if (!parsed.ok) throw new Error(parsed.error);
+    if (parsed.paths.length === 0) return;
+    await openImagePaths(parsed.paths);
   } catch (error) {
     notify(error instanceof Error ? error.message : "打开图片失败", "error");
   }
@@ -247,6 +383,7 @@ async function loadFolder(
         height: file.height,
         source: "local",
         folderPath: parsed.path,
+        filePath: file.path,
       });
     } catch {
       // Skip unreadable file.
@@ -327,6 +464,144 @@ export async function restorePinnedFolders() {
   } catch {
     // Ignore corrupt storage or headless environments without folder access.
   }
+}
+
+let restoredPinnedImages = false;
+
+/**
+ * Reads back the loose pictures the user pinned: image files as they are, and
+ * captures from the copies kept in the app's data directory. A picture a
+ * pinned folder brought in is left to the folder.
+ */
+export async function restorePinnedImages() {
+  if (restoredPinnedImages) return;
+  restoredPinnedImages = true;
+  try {
+    const records = await pinnedImages();
+    if (records.length === 0) return;
+
+    const byPath = new Map<string, GalleryItem>();
+    for (const item of items()) {
+      if (item.filePath) byPath.set(pathKey(item.filePath), item);
+    }
+
+    const accepted: ImportedImage[] = [];
+    const missing: string[] = [];
+    for (const record of records) {
+      const existing = byPath.get(pathKey(record.path));
+      if (existing) {
+        if (!existing.folderPath && !existing.pinned) {
+          void setImagePinned(existing.id, true, false);
+        }
+        continue;
+      }
+      try {
+        const read = await readImageFile(record.path);
+        if (!read) {
+          missing.push(record.path);
+          continue;
+        }
+        accepted.push({
+          ...read,
+          name: record.name ?? read.name,
+          source: record.capture ? "capture" : "local",
+          pinned: true,
+        });
+      } catch (error) {
+        console.warn(`pinned image read failed: ${record.path}`, error);
+        missing.push(record.path);
+      }
+    }
+    if (accepted.length > 0) addImages(accepted, false);
+    if (missing.length > 0) {
+      console.warn(`pinned images unavailable: ${missing.join(", ")}`);
+    }
+  } catch (error) {
+    console.warn("restore pinned images failed", error);
+  }
+}
+
+/** Restores folders first, so a pinned file inside one is not read twice. */
+export async function restorePinned() {
+  await restorePinnedFolders();
+  await restorePinnedImages();
+}
+
+/** Where a pinned capture's copy lives: the app's own data directory. */
+function pinnedDirectory(): string {
+  const dataDir = process.dataDir;
+  if (dataDir) return `${dataDir}/pinned`;
+  return `${os.homedir()}/Pictures/nshsnap/pinned`;
+}
+
+function dataUrlBytes(dataUrl: string): Uint8Array {
+  const payload = dataUrl.split("base64,")[1] ?? "";
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+/** Copies a capture's pixels into the app's data directory and returns the path. */
+async function savePinnedCapture(item: GalleryItem): Promise<string> {
+  if (typeof item.src !== "string" || !item.src.startsWith("data:")) {
+    throw new Error("这张截图没有可保存的图像数据");
+  }
+  const directory = pinnedDirectory();
+  await fs.mkdir(directory, { recursive: true });
+  const path = `${directory}/pin_${stamp()}_${item.id}.png`;
+  await fs.writeFile(path, dataUrlBytes(item.src));
+  return path;
+}
+
+/** Removes a pinned capture's copy, but only from the app's own pinned folder. */
+async function removePinnedFile(path: string) {
+  const directory = pinnedDirectory().replace(/\\/g, "/").toLowerCase();
+  const target = path.replace(/\\/g, "/").toLowerCase();
+  if (!target.startsWith(`${directory}/`)) return;
+  try {
+    await fs.unlink(path);
+  } catch {
+    // Already gone.
+  }
+}
+
+/** Deletes a gallery picture, and a pinned capture's file with it. */
+export async function deleteGalleryItem(id: string) {
+  const item = items().find((entry) => entry.id === id);
+  if (item?.source === "capture" && item.filePath) {
+    await removePinnedFile(item.filePath);
+  }
+  deleteItem(id);
+}
+
+/**
+ * Pins or unpins one loose picture: a file-backed image keeps its path, a
+ * capture gets a PNG copied into the app's data directory first (and its copy
+ * removed again when unpinned). Folder pictures follow their folder's pin.
+ */
+export async function togglePinImage(id: string) {
+  const item = items().find((entry) => entry.id === id);
+  if (!item) return;
+  if (item.pinned) {
+    await setImagePinned(id, false, true, item.source === "capture" ? null : undefined);
+    if (item.source === "capture" && item.filePath) await removePinnedFile(item.filePath);
+    return;
+  }
+  if (item.folderPath || item.source === "sample") return;
+  let filePath = item.filePath;
+  if (!filePath) {
+    if (item.source !== "capture") return;
+    try {
+      filePath = await savePinnedCapture(item);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "保存截图失败", "error");
+      return;
+    }
+  }
+  await setImagePinned(id, true, true, filePath);
 }
 
 export function showMainWindow() {
@@ -412,6 +687,12 @@ export async function registerCaptureShortcut(): Promise<string> {
   captureShortcutRegistered = "";
   for (const { shortcut, label } of CAPTURE_SHORTCUTS) {
     const taken = await GlobalShortcut.register(shortcut, () => {
+      // While a long shot scrolls by itself, the same keystroke ends it: the
+      // overlay that would hear Esc is off the screen.
+      if (scrollShotActive()) {
+        requestScrollShotStop();
+        return;
+      }
       if (!captureSession()) void captureScreen();
     });
     if (taken) {
@@ -531,6 +812,44 @@ export function rememberCapture(dataUrl: string, width: number, height: number) 
   }
 }
 
+/** A `long_HHMMSS.png` name for a long screenshot, as the gallery shows it. */
+function longShotName(): string {
+  return `long_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
+}
+
+/**
+ * Ends a long screenshot: the overlay closes, the joined picture is selected in
+ * 截图 and fitted to the window (a long picture is unreadable at its own
+ * pixels), and the main window comes up to show it.
+ */
+export function finishScrollCapture(
+  shot: { dataUrl: string; width: number; height: number; frames: number },
+  path: string,
+) {
+  captureSession.set(null);
+  addImages(
+    [{ name: longShotName(), src: shot.dataUrl, width: shot.width, height: shot.height, source: "capture" }],
+    true,
+    "fit",
+  );
+  galleryFilter.set("capture");
+  view.set("viewer");
+  ocrMode.set(false);
+  showMainWindow();
+  if (shot.frames > 1) {
+    notify(
+      `已拼接 ${shot.frames} 帧 · ${shot.width}×${shot.height}，已存入图库并保存到 ${path}`,
+      "success",
+    );
+  } else {
+    // Only the first frame: nothing under the selection took a wheel turn.
+    notify(
+      `这段内容没有滚动，只截了一屏（${shot.width}×${shot.height}）· 窗口可能不响应滚轮，或选区里没有可滚内容`,
+      "info",
+    );
+  }
+}
+
 /**
  * Puts a PNG data URL on the system clipboard so the apps people paste into
  * (WeChat, QQ, Office, Paint) accept it. The platform's own `writeImage` only
@@ -561,12 +880,7 @@ export async function copyPngToClipboard(dataUrl: string): Promise<{ ok: boolean
 
 /** Writes one PNG data URL into `~/Pictures/nshsnap` and resolves with its path. */
 export async function savePngDataUrl(dataUrl: string, base = "capture"): Promise<string> {
-  const payload = dataUrl.split("base64,")[1] ?? "";
-  const binary = atob(payload);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
+  const bytes = dataUrlBytes(dataUrl);
   const directory = exportDirectory();
   await fs.mkdir(directory, { recursive: true });
   const path = `${directory}/${base}_nshsnap_${stamp()}.png`;
@@ -667,48 +981,80 @@ export async function copyImage() {
   }
 }
 
-export { selectItem };
-      // While a long shot scrolls by itself, the same keystroke ends it: the
-      // overlay that would hear Esc is off the screen.
-      if (scrollShotActive()) {
-        requestScrollShotStop();
-        return;
-      }
-/** A `long_HHMMSS.png` name for a long screenshot, as the gallery shows it. */
-function longShotName(): string {
-  return `long_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
-}
-
 /**
- * Ends a long screenshot: the overlay closes, the joined picture is selected in
- * 截图 and fitted to the window (a long picture is unreadable at its own
- * pixels), and the main window comes up to show it.
+ * Re-reads which image types Windows opens with nshsnap. Only a packaged build
+ * can own associations, so the development host leaves the chip hidden.
  */
-export function finishScrollCapture(
-  shot: { dataUrl: string; width: number; height: number; frames: number },
-  path: string,
-) {
-  captureSession.set(null);
-  addImages(
-    [{ name: longShotName(), src: shot.dataUrl, width: shot.width, height: shot.height, source: "capture" }],
-    true,
-    "fit",
-  );
-  galleryFilter.set("capture");
-  view.set("viewer");
-  ocrMode.set(false);
-  showMainWindow();
-  if (shot.frames > 1) {
-    notify(
-      `已拼接 ${shot.frames} 帧 · ${shot.width}×${shot.height}，已存入图库并保存到 ${path}`,
-      "success",
-    );
-  } else {
-    // Only the first frame: nothing under the selection took a wheel turn.
-    notify(
-      `这段内容没有滚动，只截了一屏（${shot.width}×${shot.height}）· 窗口可能不响应滚轮，或选区里没有可滚内容`,
-      "info",
-    );
+export async function refreshImageDefault() {
+  try {
+    const raw = await Shell.imageDefaults();
+    const parsed = JSON.parse(raw) as {
+      ok: boolean;
+      packaged?: boolean;
+      allDefault?: boolean;
+      defaultFor?: string[];
+    };
+    if (!parsed.ok || !parsed.packaged) {
+      imageDefault.set(null);
+      return;
+    }
+    imageDefault.set({
+      packaged: true,
+      allDefault: Boolean(parsed.allDefault),
+      defaultFor: Array.isArray(parsed.defaultFor) ? parsed.defaultFor : [],
+    });
+  } catch {
+    imageDefault.set(null);
   }
 }
 
+/**
+ * Writes nshsnap's Open With entries and its Settings > Default apps listing
+ * once per launch, then refreshes what the top bar shows.
+ */
+export async function registerImageApp() {
+  try {
+    await Shell.registerImageApp();
+  } catch {
+    // Best effort: opening files from a command line still works.
+  }
+  await refreshImageDefault();
+}
+
+/**
+ * The one-time "make me the image viewer" flow. Windows does not let an app set
+ * itself as the default, so this opens the system surface that does: the Open
+ * With dialog for the picture on screen (its "always use" sets that extension),
+ * or Settings > Default apps when no local file is open.
+ */
+export async function becomeDefaultViewer() {
+  const item = activeItem();
+  try {
+    await Shell.registerImageApp();
+    if (item?.filePath) {
+      const opened = await Shell.openWith(item.filePath);
+      notify(
+        opened
+          ? "在「选取应用」里选 nshsnap，并勾选「始终使用」——之后双击图片就归它"
+          : "系统的「打开方式」没有打开",
+        opened ? "info" : "error",
+      );
+    } else {
+      const opened = await Shell.openDefaultApps();
+      notify(
+        opened
+          ? "已打开「默认应用」：搜索 nshsnap，把 PNG / JPG 等图片类型设为它"
+          : "系统的「默认应用」没有打开",
+        opened ? "info" : "error",
+      );
+    }
+  } catch (error) {
+    notify(error instanceof Error ? error.message : "设置默认看图程序失败", "error");
+  }
+  // The pick lands after the dialog or Settings closes; look again for a while.
+  for (const delay of [1200, 3000, 6000]) {
+    setTimeout(() => void refreshImageDefault(), delay);
+  }
+}
+
+export { selectItem };

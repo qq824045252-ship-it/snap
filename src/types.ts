@@ -86,6 +86,10 @@ export interface GalleryItem {
   ocr: OcrState;
   /** Set when imported from a local folder (one-off or pinned). */
   folderPath?: string;
+  /** The image file this came from, when it has one: what pinning reloads. */
+  filePath?: string;
+  /** Kept across launches: its path is saved and read again at startup. */
+  pinned?: boolean;
 }
 
 export interface ImportedImage {
@@ -95,6 +99,8 @@ export interface ImportedImage {
   height: number;
   source?: Source;
   folderPath?: string;
+  filePath?: string;
+  pinned?: boolean;
   /** Annotations that already belong to the picture (a capture taken with some). */
   annotations?: Annotation[];
 }
@@ -104,6 +110,18 @@ export interface ImportedFolder {
   name: string;
   pinned: boolean;
   count: number;
+}
+
+/**
+ * One picture kept across launches: a loose image file, or a capture whose
+ * pixels were copied into the app's data directory (there is no source file).
+ */
+export interface PinnedImageRecord {
+  path: string;
+  /** A capture lives in the app's data directory; it belongs in 截图 on restore. */
+  capture?: boolean;
+  /** The capture's gallery name, which the pinned PNG's file name does not carry. */
+  name?: string;
 }
 
 /** One visible desktop window rect in captured screen pixel coordinates (top-most first). */
