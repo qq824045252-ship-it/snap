@@ -25,7 +25,11 @@ oar-ocr = { version = "0.11" }
 [target.'cfg(target_os = "windows")'.dependencies]
 # The overlay draws the captured frame with Direct2D through this crate's
 # `NativeComponent`, so the 2560×1440 pixels never become a PNG data URL.
-nsh-platform-windows = "0.7.2"
+# No default features: the host and the runner both take this crate with
+# `default-features = false`, and turning its defaults on here would enable the
+# whole platform (term, plot, rich editor, web view, updater…) for every build —
+# measured: that alone added 15 MB to the packaged exe.
+nsh-platform-windows = { version = "0.7.2", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
