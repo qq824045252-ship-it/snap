@@ -484,7 +484,7 @@ impl Stitcher {
                 }
             }
         } else {
-            let (found, stats) = match self.direction {
+            let (fwd, fwd_stats) = match self.direction {
                 Direction::Down => {
                     find_best_shift(&self.anchor_feat, &curr_feat, eff_top, eff_usable)
                 }
@@ -492,8 +492,23 @@ impl Stitcher {
                     find_best_shift(&curr_feat, &self.anchor_feat, eff_top, eff_usable)
                 }
             };
-            self.last_stats = stats;
-            match found {
+            // Also check the opposite direction: if the user scrolled backwards
+            // into already-captured content, treat it as Same (never duplicate it
+            // and never move the farthest anchor backwards).
+            let (rev, rev_stats) = match self.direction {
+                Direction::Down => {
+                    find_best_shift(&curr_feat, &self.anchor_feat, eff_top, eff_usable)
+                }
+                Direction::Up => {
+                    find_best_shift(&self.anchor_feat, &curr_feat, eff_top, eff_usable)
+                }
+            };
+            if rev.is_some() && (fwd.is_none() || rev_stats.best_err <= fwd_stats.best_err + 2.0) {
+                self.last_stats = rev_stats;
+                return Outcome::Same;
+            }
+            self.last_stats = fwd_stats;
+            match fwd {
                 Some(s) => s,
                 None => {
                     // Preserve anchor on NoMatch so user can scroll slightly back!
@@ -1139,5 +1154,26 @@ mod tests {
             Outcome::Advanced { shift } => assert!((69..=71).contains(&shift)),
             other => panic!("expected Advanced, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn scrolling_backwards_does_not_duplicate_content() {
+        let page = synthetic_page(320, 700);
+        let mut s = Stitcher::auto(slice_frame(&page, 0, 0, 0, 220), MAX_SHOT_HEIGHT);
+        assert_eq!(s.push(slice_frame(&page, 70, 0, 0, 220)), Outcome::Advanced { shift: 70 });
+        assert_eq!(s.push(slice_frame(&page, 140, 0, 0, 220)), Outcome::Advanced { shift: 70 });
+        let h_before = s.height();
+        let segs_before = s.segments();
+
+        // Scroll backwards into already-captured area -> must be ignored as Same.
+        assert_eq!(s.push(slice_frame(&page, 100, 0, 0, 220)), Outcome::Same);
+        assert_eq!(s.push(slice_frame(&page, 60, 0, 0, 220)), Outcome::Same);
+        assert_eq!(s.height(), h_before);
+        assert_eq!(s.segments(), segs_before);
+
+        // Scroll forward again past the anchor -> resumes seamlessly without duplication.
+        assert_eq!(s.push(slice_frame(&page, 140, 0, 0, 220)), Outcome::Same);
+        assert_eq!(s.push(slice_frame(&page, 210, 0, 0, 220)), Outcome::Advanced { shift: 70 });
+        assert_eq!(s.height(), h_before + 70);
     }
 }
