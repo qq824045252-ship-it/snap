@@ -4,6 +4,8 @@ import {
   addImages,
   enterAnnotate,
   exitAnnotate,
+  filteredItems,
+  galleryFilter,
   items,
   ocrMode,
   pinnedImages,
@@ -101,11 +103,14 @@ test("opening one picture loads its folder and arrows stay inside it", async () 
     { path: "C:\\tmp\\c.png", name: "c.png", width: 32, height: 32 },
   ]);
   await app.press("打开图片");
-  expect(app.texts()).toContain("3 张");
+  // Only the file that was opened is listed; its siblings exist for ←/→.
+  expect(app.texts()).toContain("1 张");
   expect(app.texts()).toContain("a.png · 32×32");
+  expect(app.texts()).not.toContain("b.png");
 
   await app.press("下一张");
   expect(app.texts()).toContain("b.png · 32×32");
+  expect(app.texts()).toContain("1 张");
   await app.press("下一张");
   expect(app.texts()).toContain("c.png · 32×32");
   // The last file is the end of this folder, not the start of the whole gallery.
@@ -113,6 +118,35 @@ test("opening one picture loads its folder and arrows stay inside it", async () 
   expect(app.texts()).toContain("c.png · 32×32");
   await app.press("上一张");
   expect(app.texts()).toContain("b.png · 32×32");
+});
+
+test("图片 lists neither captures nor imported-folder pictures", () => {
+  addImages(
+    [{ name: "capture-filter-test.png", src: TINY_PNG, width: 1, height: 1, source: "capture" }],
+    false,
+  );
+  addImages(
+    [
+      {
+        name: "folder-filter-test.png",
+        src: TINY_PNG,
+        width: 1,
+        height: 1,
+        source: "local",
+        folderPath: "C:\\album",
+      },
+    ],
+    false,
+  );
+  addImages(
+    [{ name: "loose-filter-test.png", src: TINY_PNG, width: 1, height: 1, source: "local" }],
+    false,
+  );
+  galleryFilter.set("all");
+  const names = filteredItems().map((entry) => entry.name);
+  expect(names).toContain("loose-filter-test.png");
+  expect(names).not.toContain("capture-filter-test.png");
+  expect(names).not.toContain("folder-filter-test.png");
 });
 
 test("adding a real image retires bundled samples from the gallery", async () => {

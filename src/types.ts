@@ -88,6 +88,10 @@ export interface GalleryItem {
   ocr: OcrState;
   /** Set when imported from a local folder (one-off or pinned). */
   folderPath?: string;
+  /** The folder a double-click opened: its pictures are what ←/→ walk, apart from imported folders. */
+  openFolderPath?: string;
+  /** Loaded with a double-clicked file's folder rather than opened by the user: kept for ←/→, hidden from 图片. */
+  autoLoaded?: boolean;
   /** The image file this came from, when it has one: what pinning reloads. */
   filePath?: string;
   /** Kept across launches: its path is saved and read again at startup. */
@@ -101,6 +105,8 @@ export interface ImportedImage {
   height: number;
   source?: Source;
   folderPath?: string;
+  openFolderPath?: string;
+  autoLoaded?: boolean;
   filePath?: string;
   pinned?: boolean;
   /** Annotations that already belong to the picture (a capture taken with some). */

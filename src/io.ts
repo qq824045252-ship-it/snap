@@ -20,6 +20,7 @@ import {
   galleryFilter,
   imageDefault,
   items,
+  markOpenedDirectly,
   notify,
   ocrMode,
   pinnedImages,
@@ -287,8 +288,16 @@ export async function openImagePaths(paths: string[]): Promise<number> {
       if (!dirs.has(pathKey(dir))) dirs.set(pathKey(dir), dir);
     }
     for (const [key, dir] of dirs) {
-      if (folders().some((entry) => pathKey(entry.path) === key)) continue;
-      await loadFolder(dir, { pinned: false, selectFirst: false, silent: true });
+      const covered = items().some(
+        (item) =>
+          (item.openFolderPath && pathKey(item.openFolderPath) === key) ||
+          (item.folderPath && pathKey(item.folderPath) === key),
+      );
+      if (covered) continue;
+      const direct = new Set(
+        wanted.filter((path) => pathKey(folderOf(path)) === key).map((path) => pathKey(path)),
+      );
+      await loadOpenFolder(dir, direct);
     }
 
     // A scan can miss the file that was opened (a folder it cannot list, a new
@@ -299,7 +308,12 @@ export async function openImagePaths(paths: string[]): Promise<number> {
       }
       try {
         const read = await readImageFile(path);
-        if (read) addImages([{ ...read, source: "local", folderPath: folderOf(path) }], false);
+        if (read) {
+          addImages(
+            [{ ...read, source: "local", openFolderPath: folderOf(path) }],
+            false,
+          );
+        }
       } catch {
         // Counted as unreadable below.
       }
@@ -314,8 +328,15 @@ export async function openImagePaths(paths: string[]): Promise<number> {
     }
 
     selectItem(target.id);
-    browseFolderPath.set(target.folderPath ?? folderOf(wanted[0] ?? ""));
-    galleryFilter.set("all");
+    if (target.folderPath) {
+      // A file 文件夹 already imported: show it where its folder lives.
+      activeFolderPath.set(target.folderPath);
+      galleryFilter.set("folders");
+    } else {
+      markOpenedDirectly(target.id);
+      browseFolderPath.set(target.openFolderPath ?? folderOf(wanted[0] ?? ""));
+      galleryFilter.set("all");
+    }
     view.set("viewer");
     ocrMode.set(false);
     showMainWindow();
@@ -324,14 +345,11 @@ export async function openImagePaths(paths: string[]): Promise<number> {
       items().some((item) => item.filePath && pathKey(item.filePath) === pathKey(path)),
     ).length;
     const missing = wanted.length - present;
-    const total = target.folderPath
-      ? items().filter((item) => item.folderPath === target.folderPath).length
-      : present;
     notify(
-      missing > 0 ? `已打开 ${total} 张，另有 ${missing} 张读不了` : `已打开 ${total} 张图片`,
+      missing > 0 ? `已打开 ${present} 张，另有 ${missing} 张读不了` : `已打开 ${present} 张图片`,
       missing > 0 ? "info" : "success",
     );
-    return total;
+    return present;
   } finally {
     for (const key of claimed) openingPaths.delete(key);
   }
@@ -420,6 +438,59 @@ async function loadFolder(
     options.selectFirst,
   );
   return loaded.length;
+}
+
+/**
+ * Loads the folder a double-click opened. Only the file the user opened (or
+ * picked) is listed in 图片; every sibling is kept for ←/→ and stays hidden
+ * from the tabs, which is why these pictures carry `openFolderPath` instead of
+ * the `folderPath` an explicit 文件夹 import uses.
+ */
+async function loadOpenFolder(dirPath: string, direct: Set<string>): Promise<void> {
+  let parsed:
+    | {
+        ok: true;
+        name: string;
+        path: string;
+        files: { path: string; name: string; width: number; height: number }[];
+      }
+    | { ok: false; error: string };
+  try {
+    parsed = JSON.parse(await Folder.scan(dirPath)) as typeof parsed;
+  } catch {
+    return;
+  }
+  if (!parsed.ok) return;
+
+  const known = new Set(
+    items()
+      .filter((item) => item.filePath)
+      .map((item) => pathKey(item.filePath!)),
+  );
+  const loaded: ImportedImage[] = [];
+  for (const file of parsed.files) {
+    const key = pathKey(file.path);
+    if (known.has(key)) continue;
+    try {
+      const imgResult = JSON.parse(await Folder.read(file.path)) as
+        | { ok: true; dataUrl: string }
+        | { ok: false; error: string };
+      if (!imgResult.ok) continue;
+      loaded.push({
+        name: file.name,
+        src: imgResult.dataUrl,
+        width: file.width,
+        height: file.height,
+        source: "local",
+        openFolderPath: parsed.path,
+        autoLoaded: !direct.has(key),
+        filePath: file.path,
+      });
+    } catch {
+      // Skip unreadable file; the opened one is read again below if needed.
+    }
+  }
+  if (loaded.length > 0) addImages(loaded, false);
 }
 
 /** One-off folder import; auto-switches to 文件夹 tab and selects the newly imported folder. */

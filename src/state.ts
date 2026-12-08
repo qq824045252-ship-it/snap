@@ -144,8 +144,13 @@ export const filteredItems = computed(() => {
   const filter = galleryFilter();
   const list = items();
   if (filter === "all") {
-    const real = list.filter((item) => item.source !== "sample");
-    return real.length > 0 ? real : list;
+    // 图片 is loose pictures the user opened — not captures, not imported folders,
+    // and not the siblings a double-click quietly loaded for ←/→.
+    const real = list.filter(
+      (item) =>
+        item.source !== "sample" && item.source !== "capture" && !item.folderPath && !item.autoLoaded,
+    );
+    return real.length > 0 ? real : list.filter((item) => item.source === "sample");
   }
   if (filter === "folders") {
     const selected = activeFolderPath();
@@ -272,6 +277,8 @@ export function addImages(
     annotations: image.annotations ?? [],
     ocr: emptyOcr(),
     folderPath: image.folderPath,
+    openFolderPath: image.openFolderPath,
+    autoLoaded: image.autoLoaded,
     filePath: image.filePath,
     pinned: image.pinned,
   }));
@@ -471,6 +478,13 @@ export function selectItem(id: string) {
   syncHistory();
 }
 
+/** A picture loaded with its folder's siblings becomes one the user opened: 图片 lists it. */
+export function markOpenedDirectly(id: string) {
+  const item = items().find((entry) => entry.id === id);
+  if (!item?.autoLoaded) return;
+  patchItem(id, (entry) => ({ ...entry, autoLoaded: false }));
+}
+
 export function deleteItem(id: string) {
   historyMap.delete(id);
   const target = items().find((item) => item.id === id);
@@ -501,10 +515,11 @@ export function deleteItem(id: string) {
 export function step(direction: 1 | -1) {
   const scope = browseFolderPath();
   const current = activeItem();
+  const folderOfItem = (item: GalleryItem) => item.openFolderPath ?? item.folderPath;
   // After a double-click open, the arrows walk that picture's folder only.
   const list =
-    scope && current?.folderPath === scope
-      ? items().filter((item) => item.folderPath === scope)
+    scope && current && folderOfItem(current) === scope
+      ? items().filter((item) => folderOfItem(item) === scope)
       : filteredItems();
   if (list.length === 0) return;
   const currentId = activeId();
