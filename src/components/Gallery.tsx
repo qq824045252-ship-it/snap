@@ -30,7 +30,7 @@ const SOURCE_LABEL: Record<Source, string> = {
 };
 
 const FILTER_TABS: { id: GalleryFilter; label: string }[] = [
-  { id: "all", label: "全部" },
+  { id: "all", label: "图片" },
   { id: "capture", label: "截图" },
   { id: "folders", label: "文件夹" },
 ];
@@ -345,7 +345,7 @@ export function Gallery() {
           />
         </View>
 
-        {/* Segmented 3-way filter: 全部 / 截图 / 文件夹 */}
+        {/* Segmented 3-way filter: 图片 / 截图 / 文件夹 */}
         <View style={{ paddingLeft: 10, paddingRight: 10, paddingBottom: 8 }}>
           <View
             style={{
@@ -461,7 +461,7 @@ export function Gallery() {
                 const selected = activeFolder();
                 return selected ? selected.name : "全部文件夹";
               }
-              return filter === "capture" ? "截图历史" : "全部图片";
+              return filter === "capture" ? "截图历史" : "图片";
             })()}
           </Text>
           <Text style={{ fontSize: 10.5, color: "#7C8085" }}>{`${filteredItems().length} 张`}</Text>

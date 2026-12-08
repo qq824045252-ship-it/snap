@@ -22,6 +22,8 @@ export type GalleryFilter = "all" | "capture" | "folders";
 export const items = signal<GalleryItem[]>([]);
 export const folders = signal<ImportedFolder[]>([]);
 export const activeFolderPath = signal<string | null>(null);
+/** The folder a picture was last opened from: ←/→ stay inside it while its picture is active. */
+export const browseFolderPath = signal<string | null>(null);
 export const activeId = signal<string | null>(null);
 export const captureSession = signal<CaptureSession | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
@@ -497,7 +499,13 @@ export function deleteItem(id: string) {
 }
 
 export function step(direction: 1 | -1) {
-  const list = filteredItems();
+  const scope = browseFolderPath();
+  const current = activeItem();
+  // After a double-click open, the arrows walk that picture's folder only.
+  const list =
+    scope && current?.folderPath === scope
+      ? items().filter((item) => item.folderPath === scope)
+      : filteredItems();
   if (list.length === 0) return;
   const currentId = activeId();
   const index = list.findIndex((item) => item.id === currentId);

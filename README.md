@@ -36,7 +36,7 @@ target\debug\nsh-app-nshsnap-native-windows-host.exe --bundle .nsh\out\bundle.ns
 
 ```powershell
 $env:PATH = "$(Split-Path (rustup which cargo));$env:PATH"
-nsh test                          # 20 个用例通过（9 个界面 + 11 个 Rust；剪贴板回归默认 skip）
+nsh test                          # 21 个用例通过（10 个界面 + 11 个 Rust；剪贴板回归默认 skip）
 nsh build -o .nsh\out             # 增量约 1 秒
 nsh package --target windows -o .nsh\dist
 ```
@@ -248,7 +248,7 @@ cd ext/nshsnap-native && cargo test --offline --lib
 
 - 窗口打开，图库两张示例图，选中即适应窗口（68%）。
 - 保存 PNG 落盘成功：`~/Pictures/nshsnap/studio_desk_nshsnap_20261201-154927.png`，PNG 头合法、尺寸 1376×768 与原图一致。
-- `nsh test`：20 个用例全过（9 个界面断言 + 11 个 Rust 测试；剪贴板回归测试 `#[ignore]` 默认跳过，见下）。前提见上面「让 nsh 自己也用官方 cargo」。
+- `nsh test`：21 个用例全过（10 个界面断言 + 11 个 Rust 测试；剪贴板回归测试 `#[ignore]` 默认跳过，见下）。前提见上面「让 nsh 自己也用官方 cargo」。
 - 托盘常驻（2026-12-02 实测）：点 `×` 后主窗口 `IsWindowVisible=false`、进程仍在；再启动第二次只起一个进程。
 - 全局快捷键：`Alt+A` 被应用持有（`RegisterHotKey` 返回 `ERROR_HOTKEY_ALREADY_REGISTERED` 证明），
   隐身态按 `Alt+A` 能弹出 0,0–2560×1440 的全屏覆层，主窗口保持隐藏。

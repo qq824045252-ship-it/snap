@@ -12,6 +12,7 @@ import {
   activeFolderPath,
   activeItem,
   addImages,
+  browseFolderPath,
   captureSession,
   cropRect,
   deleteItem,
@@ -49,6 +50,12 @@ export function isImagePath(path: string): boolean {
 /** A path key that compares equal for `C:\A.png` and `c:/a.png`. */
 function pathKey(path: string): string {
   return path.replace(/\//g, "\\").toLowerCase();
+}
+
+/** The folder a file lives in, in the same spelling the path came in. */
+function folderOf(path: string): string {
+  const cut = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return cut > 0 ? path.slice(0, cut) : path;
 }
 
 /**
@@ -272,53 +279,57 @@ export async function openImagePaths(paths: string[]): Promise<number> {
   }
 
   try {
-    const byPath = new Map<string, GalleryItem>();
-    for (const item of items()) {
-      if (item.filePath) byPath.set(pathKey(item.filePath), item);
+    // A file opened by double-click brings its folder with it: every picture
+    // next to it joins the gallery, and ←/→ then walk only that folder.
+    const dirs = new Map<string, string>();
+    for (const path of wanted) {
+      const dir = folderOf(path);
+      if (!dirs.has(pathKey(dir))) dirs.set(pathKey(dir), dir);
+    }
+    for (const [key, dir] of dirs) {
+      if (folders().some((entry) => pathKey(entry.path) === key)) continue;
+      await loadFolder(dir, { pinned: false, selectFirst: false, silent: true });
     }
 
-    const accepted: ImportedImage[] = [];
-    const failed: string[] = [];
-    let firstExisting: string | null = null;
+    // A scan can miss the file that was opened (a folder it cannot list, a new
+    // file): read it directly so the one picture still opens.
     for (const path of wanted) {
-      const existing = byPath.get(pathKey(path));
-      if (existing) {
-        if (!firstExisting) firstExisting = existing.id;
+      if (items().some((item) => item.filePath && pathKey(item.filePath) === pathKey(path))) {
         continue;
       }
       try {
         const read = await readImageFile(path);
-        if (read) accepted.push({ ...read, source: "local" });
-        else failed.push(path);
+        if (read) addImages([{ ...read, source: "local", folderPath: folderOf(path) }], false);
       } catch {
-        failed.push(path);
+        // Counted as unreadable below.
       }
     }
 
-    if (accepted.length === 0 && firstExisting === null) {
+    const target = items().find((item) =>
+      wanted.some((path) => item.filePath && pathKey(item.filePath) === pathKey(path)),
+    );
+    if (!target) {
       notify("图片打不开：格式不支持或文件已不存在", "error");
       return 0;
     }
-    if (accepted.length > 0) addImages(accepted, firstExisting === null);
-    if (firstExisting) selectItem(firstExisting);
 
-    const existingItem = firstExisting
-      ? items().find((item) => item.id === firstExisting)
-      : null;
-    if (existingItem?.folderPath) {
-      // A file the folder already brought in: show the tab that lists it.
-      activeFolderPath.set(existingItem.folderPath);
-      galleryFilter.set("folders");
-    } else {
-      galleryFilter.set("all");
-    }
+    selectItem(target.id);
+    browseFolderPath.set(target.folderPath ?? folderOf(wanted[0] ?? ""));
+    galleryFilter.set("all");
     view.set("viewer");
     ocrMode.set(false);
     showMainWindow();
-    const total = accepted.length + (firstExisting ? 1 : 0);
+
+    const present = wanted.filter((path) =>
+      items().some((item) => item.filePath && pathKey(item.filePath) === pathKey(path)),
+    ).length;
+    const missing = wanted.length - present;
+    const total = target.folderPath
+      ? items().filter((item) => item.folderPath === target.folderPath).length
+      : present;
     notify(
-      failed.length > 0 ? `已打开 ${total} 张，${failed.length} 张读不了` : `已打开 ${total} 张图片`,
-      failed.length > 0 ? "info" : "success",
+      missing > 0 ? `已打开 ${total} 张，另有 ${missing} 张读不了` : `已打开 ${total} 张图片`,
+      missing > 0 ? "info" : "success",
     );
     return total;
   } finally {

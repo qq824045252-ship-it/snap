@@ -13,26 +13,40 @@ import {
 const TINY_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAABGSURBVFhHY4iqWPB/IDEDugC98agDRh0w6gCCDjhx5xdFGN08dDzqgFEHjDpg1AGjDhh1wKgDBr8DaI1HHTDqgFEHDLgDALbw8JcIfmQrAAAAAElFTkSuQmCC";
 
-// A window this app would really have (main window: 1280×840, min 940×640). Headless
-// apps default to a 390-point phone viewport, where a desktop dock is clipped by design.
-const OPEN_OPTIONS = {
-  width: 1280,
-  height: 840,
-  // The native picker and reader need Windows; the real 打开图片 flow is kept, its
-  // two device calls answered with one small PNG.
-  modules: {
-    "nshsnap-native": {
-      "Folder.pickFiles": () => JSON.stringify({ ok: true, paths: ["C:\\tmp\\tiny.png"] }),
-      "Folder.read": () => JSON.stringify({ ok: true, dataUrl: TINY_PNG }),
-    },
-    nsh: {
-      "Image.getSize": () => ({ width: 32, height: 32 }),
-    },
-  },
+interface TestFile {
+  path: string;
+  name: string;
+  width: number;
+  height: number;
+}
+
+const DEFAULT_FILE: TestFile = {
+  path: "C:\\tmp\\tiny.png",
+  name: "tiny.png",
+  width: 32,
+  height: 32,
 };
 
-function openDesktopApp() {
-  return open("./App.tsx", OPEN_OPTIONS);
+// A window this app would really have (main window: 1280×840, min 940×640). Headless
+// apps default to a 390-point phone viewport, where a desktop dock is clipped by design.
+function openDesktopApp(files: TestFile[] = [DEFAULT_FILE]) {
+  return open("./App.tsx", {
+    width: 1280,
+    height: 840,
+    // The native picker, scanner and reader need Windows; the real 打开图片 flow is
+    // kept, its three device calls answered with these files.
+    modules: {
+      "nshsnap-native": {
+        "Folder.pickFiles": () => JSON.stringify({ ok: true, paths: [files[0]?.path ?? ""] }),
+        "Folder.scan": () =>
+          JSON.stringify({ ok: true, name: "tmp", path: "C:\\tmp", files }),
+        "Folder.read": () => JSON.stringify({ ok: true, dataUrl: TINY_PNG }),
+      },
+      nsh: {
+        "Image.getSize": () => ({ width: 32, height: 32 }),
+      },
+    },
+  });
 }
 
 /** Opens one image through 打开图片, so the app itself owns the selected item. */
@@ -44,9 +58,10 @@ async function openOneImage(app: Awaited<ReturnType<typeof open>>) {
 test("opens on the unified viewer with streamlined top bar, gallery and compact dock", async () => {
   const app = await openDesktopApp();
   const texts = app.texts();
-  for (const label of ["nshsnap", "全部", "截图", "文件夹", "全部图片", "标注"]) {
+  for (const label of ["nshsnap", "图片", "截图", "文件夹", "标注"]) {
     expect(texts).toContain(label);
   }
+  expect(texts).not.toContain("全部");
   // Low-frequency system setup and permanent tutorial pills are no longer cluttering the main canvas.
   expect(texts).not.toContain("设为默认看图");
   expect(texts).not.toContain("左键框选 OCR（自动复制）· 中键拖动平移 · 滚轮缩放");
@@ -56,15 +71,15 @@ test("opens on the unified viewer with streamlined top bar, gallery and compact 
 test("entering 标注 switches to the graphical icon dock and auto-collapses the gallery", async () => {
   const app = await openDesktopApp();
   await openOneImage(app);
-  expect(app.shows("全部图片")).toBe(true);
+  expect(app.shows("打开图片")).toBe(true);
   await app.press("标注");
   // The gallery auto-collapses out of the canvas...
-  expect(app.shows("全部图片")).toBe(false);
+  expect(app.shows("打开图片")).toBe(false);
   // Graphical dock uses vector icons instead of text pills for presets and tools.
   expect(app.texts()).not.toContain("双向箭头");
   expect(app.texts()).toContain("4px");
   await app.press("完成标注");
-  expect(app.shows("全部图片")).toBe(true);
+  expect(app.shows("打开图片")).toBe(true);
 });
 
 test("crop mode activates the crop dock cleanly", async () => {
@@ -77,6 +92,27 @@ test("crop mode activates the crop dock cleanly", async () => {
   expect(app.texts()).toContain("在图片上拖动框选裁剪区域");
   await app.keyboard.press("escape");
   expect(app.texts()).not.toContain("在图片上拖动框选裁剪区域");
+});
+
+test("opening one picture loads its folder and arrows stay inside it", async () => {
+  const app = await openDesktopApp([
+    { path: "C:\\tmp\\a.png", name: "a.png", width: 32, height: 32 },
+    { path: "C:\\tmp\\b.png", name: "b.png", width: 32, height: 32 },
+    { path: "C:\\tmp\\c.png", name: "c.png", width: 32, height: 32 },
+  ]);
+  await app.press("打开图片");
+  expect(app.texts()).toContain("3 张");
+  expect(app.texts()).toContain("a.png · 32×32");
+
+  await app.press("下一张");
+  expect(app.texts()).toContain("b.png · 32×32");
+  await app.press("下一张");
+  expect(app.texts()).toContain("c.png · 32×32");
+  // The last file is the end of this folder, not the start of the whole gallery.
+  await app.press("下一张");
+  expect(app.texts()).toContain("c.png · 32×32");
+  await app.press("上一张");
+  expect(app.texts()).toContain("b.png · 32×32");
 });
 
 test("adding a real image retires bundled samples from the gallery", async () => {
