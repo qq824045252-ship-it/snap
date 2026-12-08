@@ -1,13 +1,14 @@
-import { effect, keymap, mount, signal, Text, View } from "nsh";
+import { effect, keymap, mount, Text, View } from "nsh";
 import { Application, Tray, Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import trayIcon from "./assets/tray.svg";
 import { CaptureOverlay } from "./src/components/CaptureOverlay";
 import { ScrollShotOverlay } from "./src/components/ScrollShotOverlay";
 import { Gallery } from "./src/components/Gallery";
-import { Stage } from "./src/components/Stage";
-import { AnnotateDock, ViewerDock } from "./src/components/Toolbar";
-import { TopBar } from "./src/components/TopBar";
+import { Stage, commitInlineText } from "./src/components/Stage";
+import { AnnotateDock, CropDock, ViewerDock } from "./src/components/Toolbar";
+import { SettingsPopover, TopBar } from "./src/components/TopBar";
 import {
+  applyCrop,
   cancelCapture,
   captureScreen,
   hideMainWindow,
@@ -20,19 +21,32 @@ import {
   savePng,
   showMainWindow,
 } from "./src/io";
-import { captureSession, notify, redo, scrollShotSession, scrollShotStatus, step, toast, undo, view } from "./src/state";
-
-const launchAtLogin = signal(false);
-/** The keystroke the system took for the global screenshot hotkey; empty until it knows. */
-const captureShortcutLabel = signal("");
+import {
+  cancelCrop,
+  captureSession,
+  captureShortcutLabel,
+  cropMode,
+  exitAnnotate,
+  inlineText,
+  launchAtLogin,
+  notify,
+  ocrMode,
+  redo,
+  scrollShotSession,
+  scrollShotStatus,
+  settingsOpen,
+  step,
+  toast,
+  tool,
+  undo,
+  view,
+} from "./src/state";
 
 let backgroundServiceStarted = false;
 
 function setupBackgroundService() {
   if (!desktopAvailable) return;
 
-  // Keep the process, the loaded OCR engine and the gallery alive in the tray
-  // when the main window is closed; quitting is the tray menu's business.
   Application.setQuitMode("explicit");
 
   Application.on("reopen", () => showMainWindow());
@@ -41,21 +55,17 @@ function setupBackgroundService() {
     const files = imagePathsFromArgs(args, cwd);
     if (files.length > 0) void openImagePaths(files);
   });
-  // A double-click, "Open with" or a drop on the exe: Windows launches the app
-  // with the file's path, or hands it to the one already running.
   Application.on("openFiles", ({ paths }) => {
     showMainWindow();
     void openImagePaths(paths);
   });
 
-  // Packaged builds add themselves to Open With and Settings > Default apps.
   void registerImageApp();
 
   void Application.launchAtLogin()
     .then((enabled) => launchAtLogin.set(enabled))
     .catch(() => {});
 
-  // The hotkey works from any app, including while this window sits in the tray.
   void registerCaptureShortcut().then((label) => {
     if (label) captureShortcutLabel.set(label);
   });
@@ -63,8 +73,6 @@ function setupBackgroundService() {
   effect(() => {
     const autoStart = launchAtLogin();
     const shortcutText = captureShortcutLabel();
-    // A long shot runs with the overlay off the screen: the tooltip is where
-    // its progress can be seen while it scrolls.
     const running = scrollShotStatus();
     Tray.set({
       icon: trayIcon,
@@ -167,10 +175,7 @@ function Toast() {
 }
 
 function App() {
-  // Restore the folders and single pictures pinned in Storage.
   void restorePinned();
-
-  // Alt+A works from any app, including while this window is in the background.
   void registerCaptureShortcut();
 
   // Keyboard shortcuts (ignored while typing inside text inputs).
@@ -204,23 +209,81 @@ function App() {
     },
     { when: "notEditing" },
   );
+  keymap.bind(
+    "o",
+    () => {
+      if (!cropMode()) {
+        ocrMode.set(!ocrMode());
+        if (ocrMode()) notify("在图片上拖框即可识别并复制文字", "info");
+      }
+    },
+    { when: "notEditing" },
+  );
+
+  // Quick single-key tool switching while annotating.
+  const toolKeys: [string, Parameters<typeof tool.set>[0]][] = [
+    ["a", "arrow"],
+    ["r", "rect"],
+    ["e", "ellipse"],
+    ["p", "pen"],
+    ["h", "highlight"],
+    ["m", "mosaic"],
+    ["n", "step"],
+    ["t", "text"],
+  ];
+  for (const [key, target] of toolKeys) {
+    keymap.bind(
+      key,
+      () => {
+        if (view() === "annotate" && !cropMode()) {
+          ocrMode.set(false);
+          tool.set(target);
+        }
+      },
+      { when: "notEditing" },
+    );
+  }
+
+  keymap.bind(
+    "enter",
+    () => {
+      if (cropMode()) void applyCrop();
+      else if (inlineText()) commitInlineText();
+    },
+    { when: "notEditing" },
+  );
+  keymap.bind(
+    "escape",
+    () => {
+      if (settingsOpen()) settingsOpen.set(false);
+      else if (inlineText()) inlineText.set(null);
+      else if (cropMode()) cancelCrop();
+      else if (ocrMode()) ocrMode.set(false);
+      else if (view() === "annotate") exitAnnotate();
+    },
+    { when: "notEditing" },
+  );
 
   return (
-    <View style={{ flex: 1, flexDirection: "column", backgroundColor: "#131314" }}>
+    <View style={{ flex: 1, flexDirection: "column", backgroundColor: "#131314", position: "relative" }}>
       <TopBar />
       <View style={{ flex: 1, flexDirection: "row" }}>
         <Gallery />
         <View style={{ flex: 1, position: "relative" }}>
           <Stage />
-          <If when={view() === "annotate"}>
+          <If when={cropMode()}>
+            <CropDock />
+          </If>
+          <If when={!cropMode() && view() === "annotate"}>
             <AnnotateDock />
           </If>
-          <If when={view() === "viewer"}>
+          <If when={!cropMode() && view() === "viewer"}>
             <ViewerDock />
           </If>
           <Toast />
         </View>
       </View>
+      <SettingsPopover />
     </View>
   );
 }
@@ -238,18 +301,12 @@ function Root() {
         title="nshsnap"
         defaultSize={{ width: 1280, height: 840 }}
         minSize={{ width: 940, height: 640 }}
-        // The close button hides the window into the tray instead of quitting,
-        // so the loaded model and the gallery stay in memory.
         closeOnPress={false}
         onClosePress={hideMainWindow}
         onFocusChange={({ focused }) => {
-          // The user may have changed the default image app in Settings or in
-          // an Open With dialog while this window was in the background.
           if (focused) void refreshImageDefault();
         }}
         ref={(win) => {
-          // Opened from a terminal, the window can come up behind it; take the
-          // keyboard so the in-app shortcuts work without a click first.
           setTimeout(() => win.focus(), 80);
         }}
       >
@@ -269,9 +326,6 @@ function Root() {
             closeOnEscape
             onClosePress={cancelCapture}
             ref={(win) => {
-              // Opened from the tray's hotkey, the overlay shows while another
-              // app still has the keyboard: take it, so Enter confirms and Esc
-              // cancels instead of going to the app underneath.
               setTimeout(() => win.focus(), 60);
             }}
           >

@@ -751,7 +751,8 @@ impl ScrollShot {
         }
     }
 
-    /// Finalizes the capture and returns the joined PNG data URL.
+    /// Finalizes the capture, puts the joined picture on the clipboard from
+    /// its pixels, and returns the PNG data URL.
     pub async fn finish() -> String {
         let session = lock().take();
         let Some(session) = session else {
@@ -765,10 +766,21 @@ impl ScrollShot {
         };
         let height = image.height();
         match encode_png(&image) {
-            Ok(bytes) => format!(
-                "{{\"ok\":true,\"dataUrl\":\"data:image/png;base64,{}\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"direction\":\"{direction}\"}}",
-                crate::BASE64.encode(bytes)
-            ),
+            Ok(bytes) => {
+                // The clipboard is written from the pixels still in hand, so a
+                // long shot does not decode its own PNG back to a bitmap; the
+                // same bytes become its registered PNG format.
+                let clipboard = match crate::clipboard_image::write_rgb(&image, &bytes) {
+                    Ok(()) => "{\"ok\":true}".to_owned(),
+                    Err(message) => {
+                        format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&message))
+                    }
+                };
+                format!(
+                    "{{\"ok\":true,\"dataUrl\":\"data:image/png;base64,{}\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"direction\":\"{direction}\",\"clipboard\":{clipboard}}}",
+                    crate::BASE64.encode(bytes)
+                )
+            }
             Err(message) => error(&message),
         }
     }

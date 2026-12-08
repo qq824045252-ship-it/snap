@@ -36,7 +36,7 @@ target\debug\nsh-app-nshsnap-native-windows-host.exe --bundle .nsh\out\bundle.ns
 
 ```powershell
 $env:PATH = "$(Split-Path (rustup which cargo));$env:PATH"
-nsh test                          # 4 个用例（3 个界面 + 内嵌模型那条 Rust 测试）
+nsh test                          # 20 个用例通过（9 个界面 + 11 个 Rust；剪贴板回归默认 skip）
 nsh build -o .nsh\out             # 增量约 1 秒
 nsh package --target windows -o .nsh\dist
 ```
@@ -132,19 +132,19 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
    `Enter` 复制（没有选区就整屏）；`Esc` 或工具条的 `取消` 才退出，右键不退出（只吞掉事件）。
   结果进「截图」分组。
 - 长截图（滚动截图）：选区定了之后点工具条上的 `长截图`（就在 `框选 OCR` 与 `复制` 之间）。
-  覆层先退出屏幕——`Screen.capture` 抓的是桌面本身，覆层留在上面就会被抓进去——然后由原生侧
-  一格一格地滚、一帧一帧地接：发一个 `MOUSEEVENTF_WHEEL`，等画面停住（连续两次截图逐像素一致），
-  截当前选区，用**行签名**和上一帧对齐，只把底部新出现的那一段接到长图后面。所以浏览器那种
-  带缓动的平滑滚动不会把帧截在动画中间。滚轮格数按实测位移自适应（保持在视口高度的 8%–65%），
-  选区顶部/底部一直不动的横条（聊天输入框、页脚工具条）只留一次。
-  结束条件：内容滚到底（连续两帧不动）、连续三帧对不上、高度到 16000px、或按 `Esc`
-  （跑的时候临时注册成全局快捷键，此时覆层不在屏幕上，没有别的窗口能收到它）。
-  结束时把已接好的部分写进 `~/Pictures/nshsnap/longshot_nshsnap_<时间>.png`、留在「截图」分组、
-  按适应窗口打开，并提示帧数与尺寸；运行中托盘提示会显示「已 N 帧 · Mpx」。
+  覆层先退出屏幕，选区旁边留一个 WeChat 风格的实时预览面板（放在选区外，不挡滚轮和点击），
+  用户自己滚动内容；原生侧每 65ms 抓一次选区，用**行签名**和上一帧对齐，只把新出现的那一段
+  接到长图后面，所以浏览器那种带缓动的平滑滚动不会把帧截在动画中间。选区顶部/底部一直不动的
+  横条（聊天输入框、页脚工具条）只留一次；往回滚也不会重复拼接。长图最高 24000px。
+  点面板里的 `完成` 结束（运行中的全局截图热键也会结束）：拼好的图写进
+  `~/Pictures/nshsnap/longshot_nshsnap_<时间>.png`、留在「截图」分组，并同时写入剪贴板
+  （`CF_DIBV5` / `CF_DIB` / `PNG`，微信 / QQ / Office / 浏览器都能直接 `Ctrl+V`）。
+  **完成后不弹主窗口**：焦点留在刚才滚动的内容窗口，点完就能贴；结果和尺寸显示在仍停留片刻的
+  侧栏里，复制失败的原因也一样显示。图库在后台入库，托盘图标可唤出主窗口查看。
   长图是重新截的原始像素：覆层里已经画好的标注不会带进去。
   要点：只能滚**鼠标指针所在窗口**里的内容，所以选区要框住会滚的那块内容区域；
-  相邻两帧至少要有 30% 的纵向重叠（原生侧按 30% 最小重叠判定），滚太快的页面会以 `nomatch` 收场。
-  **截完按 1:1 打开**（工具条的 `100%`），不自动缩进窗口——之前默认「适应窗口」，
+  相邻两帧至少要有 30% 的纵向重叠，滚太快的页面会以 `nomatch` 收场（侧栏提示「滚太快了」）。
+- **普通截图截完按 1:1 打开**（工具条的 `100%`），不自动缩进窗口——之前默认「适应窗口」，
   2560 宽的截图塞进 1300 的窗口就是 45%，屏幕上的清晰文字一进来就糊，这是最容易误判成
   「截图糊了」的地方。要整张看再点「适应」，其它图片（打开/导入的）仍然默认适应窗口。
 - 全局截图快捷键：`Alt+A` 等同于点「截图」，应用在后台、窗口藏在托盘里也生效；若被别的
@@ -184,14 +184,18 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 复制图像走 `ext/nshsnap-native/src/clipboard_image.rs` 的 `ClipboardImage.write`，一次写入
 `CF_DIBV5`、`CF_DIB` 和注册格式 `PNG`：
 
+长截图在 `ScrollShot.finish()` 里直接用拼好的 `RgbImage` 写裸像素，省掉「Rust 编 PNG → JS →
+再解码 PNG」这一趟；普通截图仍走 `ClipboardImage.write`。
+
 - nsh 0.7.2 的 `Clipboard.writeImage` 在 Windows 上**只**写注册格式 `PNG`
   （`nsh-platform-windows` 的 `Command::SetClipboardImage`）。浏览器、截图工具、nsh 自己都认这个格式，
   但微信 / QQ / Office / 画图只读 `CF_DIB` 系，于是「复制图像」在这些软件里粘不出来——这就是原来那个 bug。
 - **不写 `CF_BITMAP`**：GDI 位图属于写入进程，进程一退句柄就失效，而剪贴板仍然对外宣告这个格式；
   实测此时 `System.Windows.Forms.Clipboard.GetImage()` 返回 null（.NET 先要 "Bitmap"），
   不写它则同一调用能拿到正确像素。系统本来就会按需从 `CF_DIB` 生成 `CF_BITMAP`。
-- 写入失败（剪贴板被占用）会重试约 20 次；仍失败时 TS 侧回退到 `Clipboard.writeImage`，
-  至少浏览器/nsh 之间还能粘。
+- 写入失败（剪贴板被占用）会重试约 20 次；普通截图的 TS 包装仍失败时回退到
+  `Clipboard.writeImage`，至少浏览器/nsh 之间还能粘；长截图则在侧栏提示失败原因，
+  落盘和图库不受影响。
 
 ## OCR 模型怎么进来
 
@@ -244,7 +248,7 @@ cd ext/nshsnap-native && cargo test --offline --lib
 
 - 窗口打开，图库两张示例图，选中即适应窗口（68%）。
 - 保存 PNG 落盘成功：`~/Pictures/nshsnap/studio_desk_nshsnap_20261201-154927.png`，PNG 头合法、尺寸 1376×768 与原图一致。
-- `nsh test`：4 个用例全过（3 个界面断言 + 内嵌模型那条 Rust 测试）。前提见上面「让 nsh 自己也用官方 cargo」。
+- `nsh test`：20 个用例全过（9 个界面断言 + 11 个 Rust 测试；剪贴板回归测试 `#[ignore]` 默认跳过，见下）。前提见上面「让 nsh 自己也用官方 cargo」。
 - 托盘常驻（2026-12-02 实测）：点 `×` 后主窗口 `IsWindowVisible=false`、进程仍在；再启动第二次只起一个进程。
 - 全局快捷键：`Alt+A` 被应用持有（`RegisterHotKey` 返回 `ERROR_HOTKEY_ALREADY_REGISTERED` 证明），
   隐身态按 `Alt+A` 能弹出 0,0–2560×1440 的全屏覆层，主窗口保持隐藏。

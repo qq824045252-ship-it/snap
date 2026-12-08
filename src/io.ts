@@ -13,6 +13,7 @@ import {
   activeItem,
   addImages,
   captureSession,
+  cropRect,
   deleteItem,
   folders,
   galleryFilter,
@@ -22,6 +23,7 @@ import {
   ocrMode,
   pinnedImages,
   removeFolderState,
+  replaceActiveCropped,
   replaceFolderImages,
   requestScrollShotStop,
   scrollShotActive,
@@ -308,7 +310,7 @@ export async function openImagePaths(paths: string[]): Promise<number> {
       activeFolderPath.set(existingItem.folderPath);
       galleryFilter.set("folders");
     } else {
-      galleryFilter.set("images");
+      galleryFilter.set("all");
     }
     view.set("viewer");
     ocrMode.set(false);
@@ -763,7 +765,7 @@ export async function finishCapture(
         annotations: finalAnnotations,
       },
     ], true, "actual");
-    if (galleryFilter() === "images" || galleryFilter() === "folders") {
+    if (galleryFilter() === "folders") {
       galleryFilter.set("capture");
     }
     view.set(targetView);
@@ -794,7 +796,7 @@ export function rememberCapture(dataUrl: string, width: number, height: number) 
     false,
     "actual",
   );
-  if (galleryFilter() === "images" || galleryFilter() === "folders") {
+  if (galleryFilter() === "folders") {
     galleryFilter.set("capture");
   }
 }
@@ -804,15 +806,24 @@ function longShotName(): string {
   return `long_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
 }
 
+/** What the long-shot panel and the toast say when the shot has ended. */
+export interface ScrollCaptureResult {
+  text: string;
+  tone: "info" | "success" | "error";
+}
+
 /**
- * Ends a long screenshot: the overlay closes, the joined picture is selected in
- * 截图 and fitted to the window (a long picture is unreadable at its own
- * pixels), and the main window comes up to show it.
+ * Ends a long screenshot: the overlay closes and the joined picture is selected
+ * in 截图 and fitted to the window (a long picture is unreadable at its own
+ * pixels). The main window is deliberately not raised: the next move after
+ * 完成 is Ctrl+V into the chat or document the user was scrolling, and the
+ * still-open scroll panel says what happened.
  */
 export function finishScrollCapture(
   shot: { dataUrl: string; width: number; height: number; frames: number },
   path: string,
-) {
+  copied: { ok: boolean; error?: string },
+): ScrollCaptureResult {
   captureSession.set(null);
   addImages(
     [{ name: longShotName(), src: shot.dataUrl, width: shot.width, height: shot.height, source: "capture" }],
@@ -822,19 +833,29 @@ export function finishScrollCapture(
   galleryFilter.set("capture");
   view.set("viewer");
   ocrMode.set(false);
-  showMainWindow();
+
+  const size = `${shot.width}×${shot.height}`;
+  const failedCopy = `复制到剪贴板失败：${copied.error ?? "未知原因"}`;
+  let result: ScrollCaptureResult;
   if (shot.frames > 1) {
-    notify(
-      `已拼接 ${shot.frames} 帧 · ${shot.width}×${shot.height}，已存入图库并保存到 ${path}`,
-      "success",
-    );
+    result = copied.ok
+      ? {
+          text: `已拼接 ${shot.frames} 帧 · ${size}，已复制到剪贴板并保存到 ${path}`,
+          tone: "success",
+        }
+      : {
+          text: `已拼接 ${shot.frames} 帧 · ${size}，图片已存入图库并保存到 ${path}；${failedCopy}`,
+          tone: "error",
+        };
   } else {
     // Only the first frame: nothing under the selection took a wheel turn.
-    notify(
-      `这段内容没有滚动，只截了一屏（${shot.width}×${shot.height}）· 窗口可能不响应滚轮，或选区里没有可滚内容`,
-      "info",
-    );
+    const noScroll = `这段内容没有滚动，只截了一屏（${size}）· 窗口可能不响应滚轮，或选区里没有可滚内容`;
+    result = copied.ok
+      ? { text: `${noScroll}；已复制到剪贴板并保存到 ${path}`, tone: "info" }
+      : { text: `${noScroll}；图片已存入图库并保存到 ${path}；${failedCopy}`, tone: "error" };
   }
+  notify(result.text, result.tone);
+  return result;
 }
 
 /**
@@ -938,6 +959,35 @@ function stamp(): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(
     now.getMinutes(),
   )}${pad(now.getSeconds())}`;
+}
+
+/** Crops the active image to `cropRect()`, shifting annotations into the new frame. */
+export async function applyCrop() {
+  const item = activeItem();
+  const rect = cropRect();
+  if (!item || !rect || rect.width < 4 || rect.height < 4) return;
+  try {
+    const area = clampRect(rect, item.width, item.height);
+    const bytes = await canvasToBytes(area.width, area.height, (ctx) => {
+      ctx.drawImage(
+        item.src,
+        area.x,
+        area.y,
+        area.width,
+        area.height,
+        0,
+        0,
+        area.width,
+        area.height,
+      );
+    });
+    const dataUrl = `data:image/png;base64,${bytesToBase64(bytes)}`;
+    const shifted = shiftAnnotations(item.annotations, -area.x, -area.y);
+    replaceActiveCropped(dataUrl, area.width, area.height, shifted);
+    notify(`已裁剪为 ${area.width}×${area.height}`, "success");
+  } catch (error) {
+    notify(error instanceof Error ? error.message : "裁剪失败", "error");
+  }
 }
 
 export async function savePng() {

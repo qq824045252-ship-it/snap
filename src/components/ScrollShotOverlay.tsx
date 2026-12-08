@@ -11,6 +11,8 @@ import { Chip } from "./Chip";
 export function ScrollShotOverlay(props: { session: Accessor<ScrollShotSession> }) {
   const dotColor = () => {
     const s = props.session();
+    if (s.notice?.tone === "error") return "#F28B82";
+    if (s.notice?.tone === "success") return "#81C995";
     if (s.warning) return "#FDD663";
     if (s.limitReached) return "#F28B82";
     return "#81C995";
@@ -58,13 +60,19 @@ export function ScrollShotOverlay(props: { session: Accessor<ScrollShotSession> 
             flex: 1,
             fontSize: 11.5,
             fontWeight: 600,
-            color: props.session().warning ? "#FDD663" : "#E3E3E3",
+            color:
+              props.session().notice?.tone === "error"
+                ? "#F28B82"
+                : props.session().warning
+                  ? "#FDD663"
+                  : "#E3E3E3",
             numberOfLines: 1,
             textOverflow: "ellipsis",
           }}
         >
           {(() => {
             const s = props.session();
+            if (s.notice) return s.notice.text;
             if (s.warning) return s.warning;
             if (s.limitReached) return `已达上限 · ${s.height}px`;
             if (s.segments === 0) return "长截图预览 · 请滚动";

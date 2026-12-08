@@ -1,11 +1,17 @@
-import { Canvas, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { Input } from "nsh/base";
 import type { Tool } from "../types";
-import { presetFor, setPreset, stepCounter, strokeWidth, textDraft, tool } from "../state";
-import { COLOURS, Divider, Swatch } from "./Toolbar";
-import { paintIcon } from "./icons";
-import type { IconName } from "./icons";
-import { TOOL_PRESETS } from "./presets";
+import { textDraft, tool } from "../state";
+import {
+  ColorSwatches,
+  Divider,
+  IconButton,
+  PresetButtons,
+  StepResetControl,
+  StrokeControl,
+  TOOL_BUTTONS,
+  presetOptions,
+} from "./AnnotateControls";
 
 /** Where the toolbar sits in the overlay, in overlay points. */
 export interface ToolbarAnchor {
@@ -37,19 +43,6 @@ export interface CaptureToolbarProps {
   status: string;
 }
 
-const TOOL_BUTTONS: { id: Tool; icon: IconName; label: string }[] = [
-  { id: "arrow", icon: "arrow", label: "箭头" },
-  { id: "rect", icon: "rect", label: "矩形" },
-  { id: "ellipse", icon: "ellipse", label: "椭圆" },
-  { id: "pen", icon: "pen", label: "画笔" },
-  { id: "highlight", icon: "highlight", label: "高亮" },
-  { id: "step", icon: "step", label: "序号" },
-  { id: "text", icon: "text", label: "文字" },
-];
-
-/** The active tool's presets, as the property row shows them. */
-const presetOptions = () => TOOL_PRESETS[tool()] ?? [];
-
 const ROW = {
   flexDirection: "row" as const,
   alignItems: "center" as const,
@@ -66,83 +59,8 @@ const ROW = {
 };
 
 /**
- * A toolbar button drawn as a glyph instead of a label: the icon is painted by
- * the app itself (see `icons.ts`), so it takes the ink its state needs — dark on
- * the active pill, muted when disabled — and no image set has to exist.
- *
- * Nothing here changes the toolbar's size on hover: the toolbar is measured to
- * decide whether it fits under the selection, and a hover-only label would make
- * it jump between below and above as it grew and shrank.
- */
-function IconButton(props: {
-  icon: IconName;
-  label: string;
-  active?: boolean;
-  disabled?: boolean;
-  tone?: "default" | "danger" | "primary";
-  onPress: () => void;
-}) {
-  const filled = () => Boolean(props.active) || props.tone === "primary";
-  const ink = () => {
-    if (props.disabled) return "#7F8387";
-    if (filled()) return "#062E6F";
-    if (props.tone === "danger") return "#F28B82";
-    return "#E3E3E3";
-  };
-  return (
-    <View
-      role="button"
-      accessibilityLabel={props.label}
-      onPress={() => {
-        if (!props.disabled) props.onPress();
-      }}
-      style={{
-        width: 40,
-        height: 36,
-        borderRadius: 9,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: filled() ? "#A8C7FA" : "transparent",
-        opacity: props.disabled ? 0.4 : 1,
-        cursor: props.disabled ? "default" : "pointer",
-      }}
-      hoverStyle={{
-        backgroundColor: filled()
-          ? "#C2D9FF"
-          : props.tone === "danger"
-            ? "rgba(242,139,130,0.16)"
-            : "#333537",
-      }}
-      activeStyle={{ opacity: props.disabled ? 0.4 : 0.75 }}
-    >
-      <Canvas
-        style={{ width: 24, height: 24 }}
-        draw={(ctx, size) => paintIcon(ctx, size, props.icon, ink())}
-      />
-    </View>
-  );
-}
-
-/** The active tool's preset buttons: line style, fill, size — whatever it has. */
-function PresetButtons() {
-  return (
-    <Each of={presetOptions()} key={(entry) => entry.id}>
-      {(entry) => (
-        <IconButton
-          icon={entry().icon}
-          label={entry().label}
-          active={presetFor(tool()) === entry().id}
-          onPress={() => setPreset(tool(), entry().id)}
-        />
-      )}
-    </Each>
-  );
-}
-
-/**
- * The capture overlay's toolbar: one row of icon buttons (the annotation tools,
- * the edits that act on them, and the ways to finish the shot), with the active
- * tool's presets, colour and stroke width on the row beneath it.
+ * The capture overlay's toolbar: shares the same vector IconButton, tooltips,
+ * tool presets, colour swatches and stroke controls as the main window's AnnotateDock.
  */
 export function CaptureToolbar(props: CaptureToolbarProps) {
   return (
@@ -180,13 +98,14 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         </View>
       </If>
 
-      {/* Everything that acts on the shot, on one row */}
+      {/* Primary row: tools, history, and capture actions */}
       <View style={ROW}>
         <Each of={TOOL_BUTTONS} key={(entry) => entry.id}>
           {(entry) => (
             <IconButton
               icon={entry().icon}
               label={entry().label}
+              shortcut={entry().shortcut}
               active={!props.ocrActive && tool() === entry().id}
               onPress={() => props.onPickTool(entry().id)}
             />
@@ -198,12 +117,14 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         <IconButton
           icon="undo"
           label="撤销"
+          shortcut="Ctrl+Z"
           disabled={!props.canUndo}
           onPress={props.onUndo}
         />
         <IconButton
           icon="redo"
           label="重做"
+          shortcut="Ctrl+Y"
           disabled={!props.canRedo}
           onPress={props.onRedo}
         />
@@ -219,13 +140,13 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
 
         <IconButton
           icon="annotate"
-          label="去标注"
+          label="在主窗口继续标注"
           disabled={props.busy}
           onPress={props.onAnnotate}
         />
         <IconButton
           icon="reselect"
-          label="重选"
+          label="重选区域"
           disabled={props.busy}
           onPress={props.onReselect}
         />
@@ -244,29 +165,31 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
         />
         <IconButton
           icon="copy"
-          label="复制"
+          label="复制到剪贴板"
+          shortcut="Enter"
           tone="primary"
           disabled={props.busy}
           onPress={props.onCopy}
         />
         <IconButton
           icon="save"
-          label="保存"
+          label="保存 PNG"
+          shortcut="Ctrl+S"
           tone="primary"
           disabled={props.busy}
           onPress={props.onSave}
         />
         <IconButton
           icon="cancel"
-          label="取消"
+          label="取消截图"
+          shortcut="Esc"
           tone="danger"
           onPress={props.onCancel}
         />
       </View>
 
-      {/* The active tool's own settings, under the tools they apply to */}
+      {/* Secondary property row: presets, colour, stroke / step */}
       <View style={ROW}>
-        {/* What is being annotated comes first, then its look */}
         <If when={tool() === "text"}>
           <Input
             value={textDraft()}
@@ -274,7 +197,7 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
             placeholder="文字内容"
             style={{
               width: 176,
-              height: 34,
+              height: 32,
               fontSize: 13,
               color: "#E3E3E3",
               placeholderColor: "#6B6F73",
@@ -292,47 +215,20 @@ export function CaptureToolbar(props: CaptureToolbarProps) {
           <Divider />
         </If>
 
-        <Each of={COLOURS} key={(value) => value}>
-          {(value) => <Swatch value={value()} size={22} />}
-        </Each>
+        <If when={tool() !== "mosaic"}>
+          <ColorSwatches size={21} />
+        </If>
 
         <If when={tool() !== "text"}>
-          <Divider />
-          <IconButton
-            icon="minus"
-            label="更细"
-            disabled={strokeWidth() <= 1}
-            onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))}
-          />
-          <Text
-            style={{
-              width: 40,
-              fontSize: 12.5,
-              fontWeight: 600,
-              color: "#E3E3E3",
-              textAlign: "center",
-            }}
-          >
-            {`${strokeWidth()}px`}
-          </Text>
-          <IconButton
-            icon="plus"
-            label="更粗"
-            disabled={strokeWidth() >= 20}
-            onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))}
-          />
+          <If when={tool() !== "mosaic"}>
+            <Divider />
+          </If>
+          <StrokeControl />
         </If>
 
         <If when={tool() === "step"}>
           <Divider />
-          <Text style={{ fontSize: 12.5, fontWeight: 600, color: "#9AA0A6" }}>
-            {`#${stepCounter()}`}
-          </Text>
-          <IconButton
-            icon="reset"
-            label="序号重置"
-            onPress={() => stepCounter.set(1)}
-          />
+          <StepResetControl />
         </If>
       </View>
     </View>

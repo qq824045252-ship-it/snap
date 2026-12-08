@@ -1,101 +1,55 @@
 import { Text, View } from "nsh";
-import { Input } from "nsh/base";
-import type { Tool } from "../types";
-import { copyImage, runOcr, savePng } from "../io";
+import { applyCrop, runOcr } from "../io";
 import {
   activeItem,
-  actualSize,
   canRedo,
   canUndo,
+  cancelCrop,
   clearAnnotations,
-  color,
-  fitToStage,
+  cropRect,
+  enterAnnotate,
+  exitAnnotate,
+  inlineText,
   notify,
   ocrMode,
-  presetFor,
   redo,
-  rotateActive,
-  setPreset,
   step as switchImage,
-  stepCounter,
-  strokeWidth,
-  textDraft,
   tool,
   undo,
-  view,
-  zoom,
-  zoomIn,
-  zoomOut,
 } from "../state";
+import {
+  COLOURS,
+  ColorSwatches,
+  Divider,
+  IconButton,
+  PresetButtons,
+  StepResetControl,
+  StrokeControl,
+  Swatch,
+  TOOL_BUTTONS,
+  presetOptions,
+} from "./AnnotateControls";
 import { Chip } from "./Chip";
-import { TOOL_PRESETS } from "./presets";
 
-const TOOLS: { id: Tool; label: string }[] = [
-  { id: "arrow", label: "箭头" },
-  { id: "rect", label: "矩形" },
-  { id: "ellipse", label: "椭圆" },
-  { id: "pen", label: "画笔" },
-  { id: "highlight", label: "高亮" },
-  { id: "step", label: "序号" },
-  { id: "text", label: "文字" },
-];
+export { COLOURS, Divider, Swatch };
 
-export const COLOURS = ["#F28B82", "#FDD663", "#81C995", "#A8C7FA", "#C58AF9", "#FFFFFF"];
+const DOCK_PILL = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+  gap: 3,
+  paddingLeft: 8,
+  paddingRight: 8,
+  paddingTop: 5,
+  paddingBottom: 5,
+  borderRadius: 14,
+  borderWidth: 1,
+  borderColor: "rgba(255,255,255,0.12)",
+  backgroundColor: "rgba(24,25,26,0.95)",
+  pointerEvents: "auto" as const,
+};
 
-/** The active tool's presets, as the 标注 dock labels them. */
-const presetOptions = () => TOOL_PRESETS[tool()] ?? [];
-
-export function Divider() {
-  return (
-    <View
-      style={{
-        width: 1,
-        height: 18,
-        marginLeft: 4,
-        marginRight: 4,
-        backgroundColor: "rgba(255,255,255,0.1)",
-      }}
-    />
-  );
-}
-
-export function Swatch(props: { value: string; size?: number }) {
-  const selected = () => color().toLowerCase() === props.value.toLowerCase();
-  const size = props.size ?? 18;
-  return (
-    <View
-      role="button"
-      accessibilityLabel={`颜色 ${props.value}`}
-      onPress={() => color.set(props.value)}
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        backgroundColor: props.value,
-        borderWidth: selected() ? 2 : 1,
-        borderColor: selected() ? "#1E1F20" : "rgba(255,255,255,0.2)",
-        outlineWidth: selected() ? 2 : 0,
-        outlineColor: "#A8C7FA",
-        cursor: "pointer",
-      }}
-    />
-  );
-}
-
-function ToolButton(props: { id: Tool; label: string }) {
-  return (
-    <Chip
-      label={props.label}
-      active={tool() === props.id && !ocrMode()}
-      onPress={() => {
-        ocrMode.set(false);
-        tool.set(props.id);
-      }}
-    />
-  );
-}
-
-/** Floating bottom pill dock for 看图 mode. */
+/** Compact bottom dock for 看图 mode: navigation, OCR, and one-click entry to 标注. */
 export function ViewerDock() {
   return (
     <View
@@ -103,58 +57,43 @@ export function ViewerDock() {
         position: "absolute",
         left: 16,
         right: 16,
-        bottom: 48,
+        bottom: 20,
         alignItems: "center",
         pointerEvents: "box-none",
       }}
     >
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 4,
-          paddingLeft: 10,
-          paddingRight: 10,
-          paddingTop: 6,
-          paddingBottom: 6,
-          borderRadius: 999,
-          borderWidth: 1,
-          borderColor: "rgba(255,255,255,0.1)",
-          backgroundColor: "rgba(30,31,32,0.94)",
-          pointerEvents: "auto",
-        }}
-      >
-        {/* Navigation */}
-        <Chip label="‹" onPress={() => switchImage(-1)} />
-        <Chip label="›" onPress={() => switchImage(1)} />
+      <View style={DOCK_PILL}>
+        <IconButton
+          icon="prev"
+          label="上一张"
+          shortcut="←"
+          onPress={() => switchImage(-1)}
+        />
+        <IconButton
+          icon="next"
+          label="下一张"
+          shortcut="→"
+          onPress={() => switchImage(1)}
+        />
 
         <Divider />
 
-        {/* Zoom & transform cluster */}
-        <Chip label="-" onPress={zoomOut} />
-        <Chip label={`${Math.round(zoom() * 100)}%`} onPress={actualSize} />
-        <Chip label="+" onPress={zoomIn} />
-        <Chip label="适应" onPress={fitToStage} />
-        <Chip label="旋转" onPress={rotateActive} />
-
-        <Divider />
-
-        {/* Local OCR cluster (auto-copies to clipboard on completion) */}
-        <Chip
-          label="框选 OCR"
-          tone="subtle"
+        <IconButton
+          icon="ocr"
+          label={ocrMode() ? "退出框选 OCR" : "框选 OCR"}
+          shortcut="O"
           active={ocrMode()}
-          disabled={activeItem()?.ocr.status === "loading"}
+          disabled={!activeItem() || activeItem()?.ocr.status === "loading"}
           onPress={() => {
-            ocrMode.set(true);
-            notify("左键直接在图上拖框即可识别并复制", "info");
+            const next = !ocrMode();
+            ocrMode.set(next);
+            if (next) notify("在图片上拖框即可识别并复制文字", "info");
           }}
         />
-        <Chip
+        <IconButton
+          icon="ocrFull"
           label="整图 OCR"
-          disabled={activeItem()?.ocr.status === "loading"}
+          disabled={!activeItem() || activeItem()?.ocr.status === "loading"}
           onPress={() => {
             const item = activeItem();
             if (!item) {
@@ -168,15 +107,65 @@ export function ViewerDock() {
 
         <Divider />
 
-        {/* Quick export */}
-        <Chip label="复制图像" tone="solid" onPress={() => void copyImage()} />
-        <Chip label="保存 PNG" tone="primary" onPress={() => void savePng()} />
+        <Chip
+          label="标注"
+          tone="primary"
+          disabled={!activeItem()}
+          onPress={enterAnnotate}
+        />
       </View>
     </View>
   );
 }
 
-/** Floating bottom pill dock for 标注 mode (same bottom anchor as ViewerDock). */
+/** Compact bottom dock for interactive secondary cropping. */
+export function CropDock() {
+  return (
+    <View
+      style={{
+        position: "absolute",
+        left: 16,
+        right: 16,
+        bottom: 20,
+        alignItems: "center",
+        pointerEvents: "box-none",
+      }}
+    >
+      <View style={{ ...DOCK_PILL, paddingLeft: 12, paddingRight: 10, gap: 8 }}>
+        <Text style={{ fontSize: 12, color: "#C4C7C5" }}>
+          {(() => {
+            const r = cropRect();
+            return r && r.width >= 4 && r.height >= 4
+              ? `裁剪区域 ${Math.round(r.width)}×${Math.round(r.height)}`
+              : "在图片上拖动框选裁剪区域";
+          })()}
+        </Text>
+        <Divider />
+        <IconButton
+          icon="check"
+          label="应用裁剪"
+          shortcut="Enter"
+          tone="primary"
+          disabled={!cropRect() || (cropRect()?.width ?? 0) < 4 || (cropRect()?.height ?? 0) < 4}
+          onPress={() => void applyCrop()}
+        />
+        <IconButton
+          icon="cancel"
+          label="取消裁剪"
+          shortcut="Esc"
+          tone="danger"
+          onPress={cancelCrop}
+        />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Graphical floating bottom dock for 标注 mode.
+ * Mirrors CaptureToolbar's exact hierarchy: primary tools & canvas actions on top,
+ * active tool's graphical presets, colour and stroke width directly underneath.
+ */
 export function AnnotateDock() {
   return (
     <View
@@ -184,160 +173,113 @@ export function AnnotateDock() {
         position: "absolute",
         left: 16,
         right: 16,
-        bottom: 48,
+        bottom: 20,
         flexDirection: "column",
         alignItems: "center",
-        gap: 8,
+        gap: 6,
         pointerEvents: "box-none",
       }}
     >
-      {/* Text input pill (shown above property strip only when text tool is active) */}
-      <If when={tool() === "text"}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingLeft: 14,
-            paddingRight: 10,
-            paddingTop: 5,
-            paddingBottom: 5,
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: "rgba(255,255,255,0.12)",
-            backgroundColor: "rgba(30,31,32,0.95)",
-            pointerEvents: "auto",
-          }}
-        >
-          <Text style={{ fontSize: 11.5, color: "#9AA0A6" }}>文字内容</Text>
-          <Input
-            value={textDraft()}
-            onChange={(event) => textDraft.set(event.value)}
-            style={{
-              width: 220,
-              height: 26,
-              fontSize: 12,
-              color: "#E3E3E3",
-              backgroundColor: "#131314",
-              borderRadius: 8,
-              paddingLeft: 8,
-              paddingRight: 8,
-            }}
-          />
-        </View>
-      </If>
-
-      {/* Secondary property pill */}
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 6,
-          paddingLeft: 14,
-          paddingRight: 14,
-          paddingTop: 5,
-          paddingBottom: 5,
-          borderRadius: 999,
-          borderWidth: 1,
-          borderColor: "rgba(255,255,255,0.08)",
-          backgroundColor: "rgba(30,31,32,0.92)",
-          pointerEvents: "auto",
-        }}
-      >
-        <If when={presetOptions().length > 0}>
-          <Each of={presetOptions()} key={(entry) => entry.id}>
-            {(entry) => (
-              <Chip
-                label={entry().label}
-                active={presetFor(tool()) === entry().id}
-                onPress={() => setPreset(tool(), entry().id)}
-              />
-            )}
-          </Each>
-          <Divider />
-        </If>
-
-        <Each of={COLOURS} key={(value) => value}>
-          {(value) => <Swatch value={value()} />}
+      {/* Primary row: tools + canvas history + OCR + done */}
+      <View style={DOCK_PILL}>
+        <Each of={TOOL_BUTTONS} key={(entry) => entry.id}>
+          {(entry) => (
+            <IconButton
+              icon={entry().icon}
+              label={entry().label}
+              shortcut={entry().shortcut}
+              active={!ocrMode() && tool() === entry().id}
+              onPress={() => {
+                ocrMode.set(false);
+                inlineText.set(null);
+                tool.set(entry().id);
+              }}
+            />
+          )}
         </Each>
-
-        {/* Text size comes from its presets, so the stroke width leaves it alone */}
-        <If when={tool() !== "text"}>
-          <Divider />
-          <Chip label="细" onPress={() => strokeWidth.set(Math.max(1, strokeWidth() - 2))} />
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: "#E3E3E3" }}>
-            {`${strokeWidth()}px`}
-          </Text>
-          <Chip label="粗" onPress={() => strokeWidth.set(Math.min(20, strokeWidth() + 2))} />
-        </If>
-
-        <If when={tool() === "step"}>
-          <Divider />
-          <Chip
-            label={`序号 #${stepCounter()} 重置`}
-            onPress={() => stepCounter.set(1)}
-          />
-        </If>
 
         <Divider />
 
-        <Chip label="撤销" disabled={!canUndo()} onPress={undo} />
-        <Chip label="重做" disabled={!canRedo()} onPress={redo} />
-        <Chip
-          label="清空"
+        <IconButton
+          icon="undo"
+          label="撤销"
+          shortcut="Ctrl+Z"
+          disabled={!canUndo()}
+          onPress={undo}
+        />
+        <IconButton
+          icon="redo"
+          label="重做"
+          shortcut="Ctrl+Y"
+          disabled={!canRedo()}
+          onPress={redo}
+        />
+        <IconButton
+          icon="trash"
+          label="清空标注"
           tone="danger"
           disabled={(activeItem()?.annotations.length ?? 0) === 0}
           onPress={clearAnnotations}
         />
-      </View>
-
-      {/* Primary tool pill anchored at bottom (aligned with ViewerDock) */}
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 4,
-          paddingLeft: 10,
-          paddingRight: 10,
-          paddingTop: 6,
-          paddingBottom: 6,
-          borderRadius: 999,
-          borderWidth: 1,
-          borderColor: "rgba(255,255,255,0.1)",
-          backgroundColor: "rgba(30,31,32,0.95)",
-          pointerEvents: "auto",
-        }}
-      >
-        <Each of={TOOLS} key={(entry) => entry.id}>
-          {(entry) => <ToolButton id={entry().id} label={entry().label} />}
-        </Each>
 
         <Divider />
 
-        <Chip
-          label={ocrMode() ? "退出框选" : "框选 OCR"}
-          tone="subtle"
+        <IconButton
+          icon="ocr"
+          label={ocrMode() ? "退出框选 OCR" : "框选 OCR"}
+          shortcut="O"
           active={ocrMode()}
           disabled={activeItem()?.ocr.status === "loading"}
-          onPress={() => ocrMode.set(!ocrMode())}
+          onPress={() => {
+            inlineText.set(null);
+            ocrMode.set(!ocrMode());
+          }}
         />
 
         <Divider />
 
-        <Chip label="复制图像" tone="solid" onPress={() => void copyImage()} />
-        <Chip label="保存 PNG" tone="primary" onPress={() => void savePng()} />
-        <Chip
-          label="完成"
-          onPress={() => {
-            ocrMode.set(false);
-            view.set("viewer");
-          }}
+        <IconButton
+          icon="check"
+          label="完成标注"
+          shortcut="Esc"
+          tone="primary"
+          onPress={exitAnnotate}
         />
       </View>
+
+      {/* Secondary property row: graphical presets + colours + stroke / step */}
+      <If when={!ocrMode()}>
+        <View
+          style={{
+            ...DOCK_PILL,
+            gap: 5,
+            paddingLeft: 10,
+            paddingRight: 10,
+            backgroundColor: "rgba(24,25,26,0.92)",
+          }}
+        >
+          <If when={presetOptions().length > 0}>
+            <PresetButtons size="sm" />
+            <Divider />
+          </If>
+
+          <If when={tool() !== "mosaic"}>
+            <ColorSwatches size={18} />
+          </If>
+
+          <If when={tool() !== "text"}>
+            <If when={tool() !== "mosaic"}>
+              <Divider />
+            </If>
+            <StrokeControl size="sm" />
+          </If>
+
+          <If when={tool() === "step"}>
+            <Divider />
+            <StepResetControl size="sm" />
+          </If>
+        </View>
+      </If>
     </View>
   );
 }

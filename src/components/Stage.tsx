@@ -1,6 +1,7 @@
 import { Canvas, Image, Text, View, effect } from "nsh";
+import { Input } from "nsh/base";
 import type { MouseEvent, WheelEvent } from "nsh/types";
-import { centreOf, paintScene, toImage } from "../draw";
+import { centreOf, paintScene, toImage, toView } from "../draw";
 import type { Pt } from "../types";
 import { runOcr } from "../io";
 import {
@@ -8,11 +9,13 @@ import {
   actualSize,
   color,
   commitAnnotations,
+  cropMode,
+  cropRect,
   draft,
   fitToStage,
+  inlineText,
   lastMessage,
   nextId,
-  notify,
   ocrMode,
   openModeOf,
   pan,
@@ -21,15 +24,17 @@ import {
   stageSize,
   stepCounter,
   strokeWidth,
-  textDraft,
   tool,
   view,
   zoom,
 } from "../state";
+import { IconButton } from "./AnnotateControls";
 
 type DragState =
   | { kind: "draw" }
-  | { kind: "region"; startImage: Pt };
+  | { kind: "region"; startImage: Pt }
+  | { kind: "crop"; startImage: Pt }
+  | { kind: "pan"; startX: number; startY: number; panX: number; panY: number };
 
 type MiddlePanState = {
   startX: number;
@@ -42,17 +47,44 @@ let drag: DragState | null = null;
 let middlePan: MiddlePanState | null = null;
 let fitKey = "";
 
+function clampToImage(pt: Pt, width: number, height: number): Pt {
+  return {
+    x: Math.max(0, Math.min(width, pt.x)),
+    y: Math.max(0, Math.min(height, pt.y)),
+  };
+}
+
+/** Commits the on-canvas inline text box into a text annotation if non-empty. */
+export function commitInlineText() {
+  const current = inlineText();
+  inlineText.set(null);
+  if (!current) return;
+  const text = current.value.trim();
+  const item = activeItem();
+  if (!text || !item) return;
+  commitAnnotations([
+    ...item.annotations,
+    {
+      id: nextId("text"),
+      tool: "text",
+      color: color(),
+      width: strokeWidth(),
+      points: [current.point],
+      text,
+      preset: presetFor("text"),
+    },
+  ]);
+}
+
 export function Stage() {
   effect(() => {
     const item = activeItem();
     const size = stageSize();
     if (!item || size.width === 0 || size.height === 0) return;
     // Deliberately exclude `view()` so switching between 看图 and 标注 preserves zoom & pan.
-    const key = `${item.id}:${item.rotation}:${Math.round(size.width)}x${Math.round(size.height)}`;
+    const key = `${item.id}:${item.rotation}:${item.width}x${item.height}:${Math.round(size.width)}x${Math.round(size.height)}`;
     if (key === fitKey) return;
     fitKey = key;
-    // A capture opens at its own pixels: what was on the screen stays as sharp
-    // as it was, instead of being shrunk into the viewport on the way in.
     if (openModeOf(item.id) === "actual") actualSize();
     else fitToStage();
   });
@@ -96,7 +128,13 @@ export function Stage() {
     middlePan = null;
   };
 
-  /** Left mouse button: select region (OCR) in 看图 mode, or draw/select in 标注 mode. */
+  /**
+   * Left mouse button:
+   * - Crop mode: drag a crop marquee.
+   * - OCR mode: drag a recognition marquee.
+   * - Viewer mode: pan the canvas naturally (trackpad & mouse friendly).
+   * - Annotate mode: place inline text or draw with the active tool.
+   */
   const onTouchStart = (event: { locationX: number; locationY: number }) => {
     if (middlePan) return;
     const item = activeItem();
@@ -105,22 +143,46 @@ export function Stage() {
     const point = imageAt(event.locationX, event.locationY);
     if (!point) return;
 
-    // In 看图 mode (or explicit 框选 OCR mode), left-drag always selects a region for OCR.
-    if (view() === "viewer" || ocrMode()) {
+    if (cropMode()) {
+      const clamped = clampToImage(point, item.width, item.height);
+      cropRect.set({ x: clamped.x, y: clamped.y, width: 0, height: 0 });
+      drag = { kind: "crop", startImage: clamped };
+      return;
+    }
+
+    if (ocrMode()) {
       region.set({ x: point.x, y: point.y, width: 0, height: 0 });
       drag = { kind: "region", startImage: point };
       return;
     }
 
+    if (view() === "viewer") {
+      drag = {
+        kind: "pan",
+        startX: event.locationX,
+        startY: event.locationY,
+        panX: pan().x,
+        panY: pan().y,
+      };
+      return;
+    }
+
     const currentTool = tool();
-    const singlePoint = currentTool === "step" || currentTool === "text";
+    if (currentTool === "text") {
+      if (inlineText()) commitInlineText();
+      inlineText.set({ point, value: "" });
+      return;
+    }
+
+    if (inlineText()) commitInlineText();
+
+    const singlePoint = currentTool === "step";
     draft.set({
       id: nextId("draft"),
       tool: currentTool,
       color: color(),
       width: strokeWidth(),
       points: singlePoint ? [point] : [point, point],
-      text: currentTool === "text" ? textDraft() : undefined,
       step: currentTool === "step" ? stepCounter() : undefined,
       preset: presetFor(currentTool),
     });
@@ -132,8 +194,29 @@ export function Stage() {
     const item = activeItem();
     if (!item) return;
 
+    if (drag.kind === "pan") {
+      pan.set({
+        x: drag.panX + (event.locationX - drag.startX),
+        y: drag.panY + (event.locationY - drag.startY),
+      });
+      return;
+    }
+
     const point = imageAt(event.locationX, event.locationY);
     if (!point) return;
+
+    if (drag.kind === "crop") {
+      const clamped = clampToImage(point, item.width, item.height);
+      const start = drag.startImage;
+      cropRect.set({
+        x: Math.min(start.x, clamped.x),
+        y: Math.min(start.y, clamped.y),
+        width: Math.abs(clamped.x - start.x),
+        height: Math.abs(clamped.y - start.y),
+      });
+      return;
+    }
+
     if (drag.kind === "region") {
       const start = drag.startImage;
       region.set({
@@ -144,9 +227,10 @@ export function Stage() {
       });
       return;
     }
+
     const current = draft();
     if (!current) return;
-    const singlePoint = current.tool === "step" || current.tool === "text";
+    const singlePoint = current.tool === "step";
     const freehand = current.tool === "pen" || current.tool === "highlight";
     const points = freehand
       ? [...current.points, point]
@@ -163,6 +247,16 @@ export function Stage() {
     const item = activeItem();
     if (!item) return;
 
+    if (state.kind === "pan") return;
+
+    if (state.kind === "crop") {
+      const rect = cropRect();
+      if (!rect || rect.width < 4 || rect.height < 4) {
+        cropRect.set(null);
+      }
+      return;
+    }
+
     if (state.kind === "draw") {
       const current = draft();
       draft.set(null);
@@ -172,6 +266,7 @@ export function Stage() {
       }
       return;
     }
+
     if (state.kind === "region") {
       const rect = region();
       region.set(null);
@@ -216,12 +311,6 @@ export function Stage() {
       onTouchCancel={onTouchEnd}
       onWheel={onWheel}
     >
-      {/*
-        The picture is an image view, not a canvas draw: the platform's image
-        pipeline filters a shrinking bitmap like mipmaps, while a canvas
-        minifies a photo in one bilinear step and smears its text. The canvas
-        above it is the transparent layer for annotations and the marquee.
-      */}
       {(() => {
         const item = activeItem();
         if (!item) return null;
@@ -254,35 +343,81 @@ export function Stage() {
             annotations: item ? item.annotations : [],
             draft: draft(),
             region: region(),
+            cropRect: cropMode() ? cropRect() : null,
             ocrLines: item ? item.ocr.lines : [],
             includeImage: false,
           });
         }}
       />
 
-      {/* Bottom-left quiet interaction hint */}
-      <View
-        style={{
-          position: "absolute",
-          left: 14,
-          bottom: 14,
-          paddingLeft: 10,
-          paddingRight: 10,
-          paddingTop: 4,
-          paddingBottom: 4,
-          borderRadius: 999,
-          backgroundColor: "rgba(30,31,32,0.82)",
-          pointerEvents: "none",
+      {/* On-canvas inline text editor (P2) */}
+      <If when={inlineText()}>
+        {(entry) => {
+          const item = activeItem();
+          if (!item) return null;
+          const pos = toView(entry().point, stageSize(), item, zoom(), pan());
+          const size = stageSize();
+          const left = Math.max(12, Math.min(size.width - 270, pos.x));
+          const top = Math.max(12, Math.min(size.height - 130, pos.y - 16));
+          return (
+            <View
+              style={{
+                position: "absolute",
+                left,
+                top,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingLeft: 8,
+                paddingRight: 6,
+                paddingTop: 4,
+                paddingBottom: 4,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: "rgba(168,199,250,0.45)",
+                backgroundColor: "rgba(24,25,26,0.96)",
+                pointerEvents: "auto",
+              }}
+            >
+              <Input
+                value={entry().value}
+                placeholder="输入标注文字…"
+                onChange={(event) => {
+                  const cur = inlineText();
+                  if (cur) inlineText.set({ ...cur, value: event.value });
+                }}
+                style={{
+                  width: 176,
+                  height: 28,
+                  fontSize: 13,
+                  color: color(),
+                  placeholderColor: "#7C8085",
+                  backgroundColor: "#131314",
+                  borderRadius: 6,
+                  paddingLeft: 8,
+                  paddingRight: 8,
+                }}
+              />
+              <IconButton
+                icon="check"
+                label="确认文字"
+                tone="primary"
+                size="sm"
+                onPress={commitInlineText}
+              />
+              <IconButton
+                icon="cancel"
+                label="取消"
+                tone="danger"
+                size="sm"
+                onPress={() => inlineText.set(null)}
+              />
+            </View>
+          );
         }}
-      >
-        <Text style={{ fontSize: 11, color: "#9AA0A6" }}>
-          {ocrMode() || view() === "viewer"
-            ? "左键框选 OCR（自动复制）· 中键拖动平移 · 滚轮缩放"
-            : "左键拖动标注 · 中键拖动平移 · 滚轮缩放"}
-        </Text>
-      </View>
+      </If>
 
-      {/* Bottom-right quiet OCR / action status */}
+      {/* Bottom-right quiet OCR / action status (only shown when meaningful) */}
       <If when={Boolean(lastMessage()) || Boolean(activeItem()?.ocr.statusText)}>
         <View
           style={{
@@ -294,7 +429,7 @@ export function Stage() {
             paddingTop: 4,
             paddingBottom: 4,
             borderRadius: 999,
-            backgroundColor: "rgba(30,31,32,0.82)",
+            backgroundColor: "rgba(24,25,26,0.82)",
             pointerEvents: "none",
           }}
         >

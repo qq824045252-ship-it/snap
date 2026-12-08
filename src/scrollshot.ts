@@ -1,5 +1,5 @@
 import { Screen, ScrollShot } from "nshsnap-native";
-import { clampRect, finishScrollCapture, savePngDataUrl } from "./io";
+import { clampRect, copyPngToClipboard, finishScrollCapture, savePngDataUrl } from "./io";
 import {
   captureSession,
   notify,
@@ -49,6 +49,8 @@ interface FinishReply extends ShotReply {
   height: number;
   frames: number;
   direction: "down" | "up";
+  /** The native finish already put the joined pixels on the clipboard; absent on an older build. */
+  clipboard?: { ok: boolean; error?: string };
 }
 
 function parse<T extends ShotReply>(raw: string): T {
@@ -133,6 +135,25 @@ export async function runScrollShot(
       limitReached: false,
     });
 
+    /** Puts a finish-step message in the panel in place of the live stitch line. */
+    const noticeOnPanel = (text: string, tone: "info" | "success" | "error" = "info") => {
+      scrollShotSession.set({
+        area,
+        screenWidth: session.width,
+        screenHeight: session.height,
+        barX,
+        barY,
+        panelWidth,
+        panelHeight,
+        preview,
+        segments,
+        height,
+        warning: null,
+        limitReached: false,
+        notice: { text, tone },
+      });
+    };
+
     while (mode === "running") {
       const step = parse<StepReply>(await ScrollShot.step());
       if (!step.ok) throw new Error(step.error ?? "长截图取帧失败");
@@ -206,9 +227,8 @@ export async function runScrollShot(
       await sleep(POLL_MS);
     }
 
-    scrollShotSession.set(null);
-
     if (mode === "cancel") {
+      scrollShotSession.set(null);
       void ScrollShot.note(`cancelled segments=${segments} height=${height}`);
       await ScrollShot.abort();
       notify("已取消长截图", "info");
@@ -216,11 +236,18 @@ export async function runScrollShot(
     }
 
     void ScrollShot.note(`finish segments=${segments} height=${height}`);
+    scrollShotStatus.set(`长截图 · 正在合成 ${height}px…`);
+    noticeOnPanel("正在合成长图…");
     const shot = parse<FinishReply>(await ScrollShot.finish());
     if (!shot.ok || !shot.dataUrl) throw new Error(shot.error ?? "长截图合成失败");
 
+    // The native finish writes the clipboard from the pixels it already has;
+    // an older native build has no status, so copy the PNG from here instead.
+    const copied = shot.clipboard ?? (await copyPngToClipboard(shot.dataUrl));
+    scrollShotStatus.set(copied.ok ? "长截图 · 已复制，正在保存…" : "长截图 · 正在保存…");
+    noticeOnPanel(copied.ok ? "已复制 · 正在保存…" : "正在保存…", copied.ok ? "success" : "info");
     const path = await savePngDataUrl(shot.dataUrl, "longshot");
-    finishScrollCapture(
+    const result = finishScrollCapture(
       {
         dataUrl: shot.dataUrl,
         width: shot.width,
@@ -228,15 +255,29 @@ export async function runScrollShot(
         frames: shot.frames,
       },
       path,
+      copied,
     );
+    // Hold the panel for a beat so the result is visible without raising the
+    // main window over the app the user is about to paste into.
+    scrollShotStatus.set(
+      copied.ok ? "长截图 · 已复制，可 Ctrl+V 粘贴" : "长截图 · 已保存，复制剪贴板失败",
+    );
+    noticeOnPanel(result.text, result.tone);
+    await sleep(1400);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     void ScrollShot.note(`error ${message}`);
-    scrollShotSession.set(null);
     try {
       await ScrollShot.abort();
     } catch {
       // Ignore cleanup failure.
+    }
+    // The panel is the only thing still on screen when the main window is not
+    // raised: say why the shot failed there before it closes.
+    const panel = scrollShotSession();
+    if (panel) {
+      scrollShotSession.set({ ...panel, notice: { text: `长截图失败：${message}`, tone: "error" } });
+      await sleep(1600);
     }
     notify(`长截图失败：${message}`, "error");
     throw error;

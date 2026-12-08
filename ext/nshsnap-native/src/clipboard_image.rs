@@ -95,13 +95,29 @@ mod platform {
         if width == 0 || height == 0 {
             return Err("图像尺寸为空".to_owned());
         }
-        let top_down = bgra_top_down(&rgba);
-        let v5 = dib_v5(width, height, &top_down);
-        let rgb = dib_rgb(width, height, &top_down);
+        write_formats(width, height, &bgra_top_down(&rgba), &png)
+    }
+
+    /// Puts an already decoded RGB picture on the clipboard, reusing the PNG
+    /// bytes encoded from those same pixels: a long screenshot does not decode
+    /// its own PNG again to become a bitmap.
+    pub(super) fn write_rgb(image: &image::RgbImage, png: &[u8]) -> Result<(), String> {
+        let (width, height) = image.dimensions();
+        if width == 0 || height == 0 {
+            return Err("图像尺寸为空".to_owned());
+        }
+        write_formats(width, height, &bgra_top_down_rgb(image), png)
+    }
+
+    /// Hands `top_down`'s straight BGRA rows to the clipboard in every format
+    /// Windows apps paste from, retrying while another app holds it.
+    fn write_formats(width: u32, height: u32, top_down: &[u8], png: &[u8]) -> Result<(), String> {
+        let v5 = dib_v5(width, height, top_down);
+        let rgb = dib_rgb(width, height, top_down);
         let formats: [(u32, &[u8]); 3] = [
             (u32::from(CF_DIBV5.0), &v5),
             (u32::from(CF_DIB.0), &rgb),
-            (png_format(), &png),
+            (png_format(), png),
         ];
         for attempt in 0..20u64 {
             // SAFETY: the clipboard is opened and closed here; each format's
@@ -159,6 +175,15 @@ mod platform {
         let mut pixels = Vec::with_capacity(rgba.as_raw().len());
         for p in rgba.pixels() {
             pixels.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+        pixels
+    }
+
+    /// Straight top-down BGRA rows from opaque RGB pixels.
+    pub(super) fn bgra_top_down_rgb(image: &image::RgbImage) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(image.as_raw().len() / 3 * 4);
+        for p in image.pixels() {
+            pixels.extend_from_slice(&[p[2], p[1], p[0], 0xFF]);
         }
         pixels
     }
@@ -247,6 +272,14 @@ fn write_inner(png_data_url: &str) -> Result<(), String> {
     platform::write(png_data_url)
 }
 
+/// Puts an already decoded RGB picture on the clipboard, with `png` as its
+/// registered PNG format: for a caller that holds both, so the clipboard does
+/// not decode the PNG it just encoded.
+#[cfg(windows)]
+pub(crate) fn write_rgb(image: &image::RgbImage, png: &[u8]) -> Result<(), String> {
+    platform::write_rgb(image, png)
+}
+
 #[cfg(windows)]
 fn has_image_inner() -> bool {
     platform::has_image()
@@ -254,6 +287,11 @@ fn has_image_inner() -> bool {
 
 #[cfg(not(windows))]
 fn write_inner(_png_data_url: &str) -> Result<(), String> {
+    Err("剪贴板图像写入只实现了 Windows".to_owned())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn write_rgb(_image: &image::RgbImage, _png: &[u8]) -> Result<(), String> {
     Err("剪贴板图像写入只实现了 Windows".to_owned())
 }
 
@@ -313,6 +351,17 @@ mod tests {
 
     fn u32_at(bytes: &[u8], offset: usize) -> u32 {
         u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn rgb_pixels_become_opaque_bgra() {
+        use image::{Rgb, RgbImage};
+
+        let image = RgbImage::from_fn(2, 1, |x, _| Rgb([x as u8 * 50, 40, 30]));
+        assert_eq!(
+            platform::bgra_top_down_rgb(&image),
+            vec![30, 40, 0, 255, 30, 40, 50, 255]
+        );
     }
 
     #[test]

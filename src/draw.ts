@@ -11,6 +11,8 @@ export interface Scene {
   annotations: Annotation[];
   draft: Annotation | null;
   region: Rect | null;
+  /** Interactive crop marquee when the user is cropping the active image. */
+  cropRect?: Rect | null;
   /** Lines the local OCR recognised, drawn as subtle highlights. */
   ocrLines: OcrLine[];
   /**
@@ -36,6 +38,9 @@ const ARROW_STYLES: Record<string, { head: ArrowHead; dashed: boolean }> = {
 
 /** Text sizes by preset, in image pixels. */
 const TEXT_SIZES: Record<string, number> = { small: 18, medium: 24, large: 34 };
+
+/** Muted neutral palette for deterministic privacy mosaic blocks. */
+const MOSAIC_TONES = ["#242629", "#34373B", "#464A50", "#2C2F33", "#3D4147"];
 
 /** The centre the image is drawn around, in view points. */
 export function centreOf(size: Size, pan: Pt): Pt {
@@ -179,6 +184,38 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       }
       break;
     }
+    case "mosaic": {
+      const rx = Math.min(first.x, last.x);
+      const ry = Math.min(first.y, last.y);
+      const rw = Math.abs(last.x - first.x);
+      const rh = Math.abs(last.y - first.y);
+      if (rw < 2 || rh < 2) break;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry, rw, rh);
+      ctx.clip();
+      if (a.preset === "blur") {
+        // Soft frosted privacy shield that obscures sensitive text on light or dark UIs.
+        ctx.fillStyle = "rgba(38, 40, 44, 0.94)";
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+        ctx.lineWidth = Math.max(1, 1.5 / zoom);
+        ctx.strokeRect(rx, ry, rw, rh);
+      } else {
+        const cell = Math.max(8, Math.round(lw * 2.4));
+        const cols = Math.ceil(rw / cell);
+        const rows = Math.ceil(rh / cell);
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) {
+            const hash = Math.abs((r * 73 + c * 37 + r * c * 13) % MOSAIC_TONES.length);
+            ctx.fillStyle = MOSAIC_TONES[hash];
+            ctx.fillRect(rx + c * cell, ry + r * cell, cell + 0.5, cell + 0.5);
+          }
+        }
+      }
+      ctx.restore();
+      break;
+    }
     case "step": {
       const r = Math.max(lw * 3.4, 13 / zoom);
       ctx.beginPath();
@@ -277,6 +314,36 @@ export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
     ctx.fillStyle = ACCENT;
     ctx.fillRect(region.x, region.y, region.width, region.height);
     ctx.globalAlpha = 1;
+  }
+
+  const crop = scene.cropRect;
+  if (crop) {
+    // Dim outside the crop frame inside the image bounds.
+    ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+    ctx.fillRect(0, 0, item.width, Math.max(0, crop.y));
+    ctx.fillRect(0, crop.y + crop.height, item.width, Math.max(0, item.height - (crop.y + crop.height)));
+    ctx.fillRect(0, crop.y, Math.max(0, crop.x), crop.height);
+    ctx.fillRect(crop.x + crop.width, crop.y, Math.max(0, item.width - (crop.x + crop.width)), crop.height);
+
+    ctx.lineWidth = 1.8 / scene.zoom;
+    ctx.strokeStyle = ACCENT;
+    ctx.strokeRect(crop.x, crop.y, crop.width, crop.height);
+
+    // Subtle rule-of-thirds guides inside the crop frame.
+    if (crop.width > 24 && crop.height > 24) {
+      ctx.lineWidth = 0.8 / scene.zoom;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.beginPath();
+      ctx.moveTo(crop.x + crop.width / 3, crop.y);
+      ctx.lineTo(crop.x + crop.width / 3, crop.y + crop.height);
+      ctx.moveTo(crop.x + (crop.width * 2) / 3, crop.y);
+      ctx.lineTo(crop.x + (crop.width * 2) / 3, crop.y + crop.height);
+      ctx.moveTo(crop.x, crop.y + crop.height / 3);
+      ctx.lineTo(crop.x + crop.width, crop.y + crop.height / 3);
+      ctx.moveTo(crop.x, crop.y + (crop.height * 2) / 3);
+      ctx.lineTo(crop.x + crop.width, crop.y + (crop.height * 2) / 3);
+      ctx.stroke();
+    }
   }
 
   ctx.restore();

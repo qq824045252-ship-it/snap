@@ -14,7 +14,7 @@ export interface Rect {
   height: number;
 }
 
-export type Tool = "arrow" | "rect" | "ellipse" | "pen" | "highlight" | "step" | "text";
+export type Tool = "arrow" | "rect" | "ellipse" | "pen" | "highlight" | "mosaic" | "step" | "text";
 
 /** How the arrow tool draws its line: plain, one head, or two. */
 export type ArrowHead = "line" | "arrow" | "double";
@@ -32,6 +32,8 @@ export type Preset =
   | "soft"
   | "brush"
   | "block"
+  | "pixel"
+  | "blur"
   | "small"
   | "medium"
   | "large";

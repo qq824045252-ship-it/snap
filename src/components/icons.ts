@@ -2,7 +2,7 @@ import type { CanvasProps } from "nsh";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 
-/** Every glyph the capture toolbar draws, in an 18 × 18 box. */
+/** Every glyph the toolbars and top bar draw, in an 18 × 18 box. */
 export type IconName =
   | "arrow"
   | "line"
@@ -18,6 +18,9 @@ export type IconName =
   | "penSoft"
   | "highlight"
   | "highlightBlock"
+  | "mosaic"
+  | "mosaicPixel"
+  | "mosaicBlur"
   | "step"
   | "text"
   | "textSmall"
@@ -27,15 +30,27 @@ export type IconName =
   | "redo"
   | "trash"
   | "ocr"
+  | "ocrFull"
   | "longshot"
   | "copy"
   | "save"
   | "annotate"
   | "reselect"
   | "cancel"
+  | "check"
   | "minus"
   | "plus"
-  | "reset";
+  | "reset"
+  | "sidebar"
+  | "settings"
+  | "fit"
+  | "rotate"
+  | "crop"
+  | "prev"
+  | "next"
+  | "imagePlus"
+  | "folder"
+  | "camera";
 
 const BOX = 18;
 
@@ -51,7 +66,6 @@ function head(ctx: Ctx2D, x: number, y: number, angle: number, size = 3.4) {
 
 /** The "turn back" arrow drawn by undo, mirrored for redo. */
 function undoGlyph(ctx: Ctx2D) {
-  // The head and a tail that leaves it and curves down to the right.
   ctx.beginPath();
   ctx.moveTo(7, 11.6);
   ctx.lineTo(3.4, 8);
@@ -65,7 +79,7 @@ function undoGlyph(ctx: Ctx2D) {
   ctx.stroke();
 }
 
-/** A circular arrow, for resetting the step counter. */
+/** A circular arrow, for resetting the step counter or rotating. */
 function resetGlyph(ctx: Ctx2D) {
   const cx = 9;
   const cy = 9;
@@ -214,7 +228,6 @@ export function paintIcon(
       ctx.lineTo(12.6, 5.6);
       ctx.stroke();
       ctx.restore();
-      // A dark core keeps the swipe readable on a bright selection.
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(5.4, 12.8);
@@ -227,6 +240,45 @@ export function paintIcon(
       ctx.globalAlpha = 0.5;
       ctx.beginPath();
       ctx.roundRect(3.6, 5.6, 10.8, 6.8, 1);
+      ctx.fill();
+      ctx.restore();
+      break;
+    }
+    case "mosaic":
+    case "mosaicPixel": {
+      const cells = [
+        [3.6, 3.6],
+        [10.8, 3.6],
+        [7.2, 7.2],
+        [3.6, 10.8],
+        [10.8, 10.8],
+      ];
+      for (const [cx, cy] of cells) {
+        ctx.fillRect(cx, cy, 3.4, 3.4);
+      }
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      const alt = [
+        [7.2, 3.6],
+        [3.6, 7.2],
+        [10.8, 7.2],
+        [7.2, 10.8],
+      ];
+      for (const [cx, cy] of alt) {
+        ctx.fillRect(cx, cy, 3.4, 3.4);
+      }
+      ctx.restore();
+      break;
+    }
+    case "mosaicBlur": {
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.beginPath();
+      ctx.roundRect(3.2, 4.4, 11.6, 9.2, 2.4);
+      ctx.fill();
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      ctx.roundRect(5.2, 6.4, 7.6, 5.2, 1.4);
       ctx.fill();
       ctx.restore();
       break;
@@ -314,9 +366,21 @@ export function paintIcon(
       ctx.fillText("T", 9, 9.6);
       break;
     }
+    case "ocrFull": {
+      ctx.beginPath();
+      ctx.roundRect(3.2, 3.2, 11.6, 11.6, 1.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(6, 6.8);
+      ctx.lineTo(12, 6.8);
+      ctx.moveTo(6, 9.4);
+      ctx.lineTo(12, 9.4);
+      ctx.moveTo(6, 12);
+      ctx.lineTo(9.8, 12);
+      ctx.stroke();
+      break;
+    }
     case "longshot": {
-      // Two frames stacked, with the arrow that keeps them coming: a shot that
-      // runs past the screen.
       ctx.beginPath();
       ctx.roundRect(2.6, 2.4, 7.8, 4.8, 1);
       ctx.stroke();
@@ -385,6 +449,15 @@ export function paintIcon(
       ctx.stroke();
       break;
     }
+    case "check": {
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(4.2, 9.4);
+      ctx.lineTo(7.6, 12.8);
+      ctx.lineTo(13.8, 5.6);
+      ctx.stroke();
+      break;
+    }
     case "minus": {
       ctx.beginPath();
       ctx.moveTo(4.8, 9);
@@ -403,6 +476,131 @@ export function paintIcon(
     }
     case "reset": {
       resetGlyph(ctx);
+      break;
+    }
+    case "sidebar": {
+      ctx.beginPath();
+      ctx.roundRect(3, 3.8, 12, 10.4, 1.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(7.2, 3.8);
+      ctx.lineTo(7.2, 14.2);
+      ctx.stroke();
+      break;
+    }
+    case "settings": {
+      ctx.beginPath();
+      ctx.arc(9, 9, 2.3, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 6; i += 1) {
+        const a = (i * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(9 + Math.cos(a) * 4.2, 9 + Math.sin(a) * 4.2);
+        ctx.lineTo(9 + Math.cos(a) * 5.8, 9 + Math.sin(a) * 5.8);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(9, 9, 4.2, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+    case "fit": {
+      ctx.beginPath();
+      ctx.moveTo(3.6, 6.8);
+      ctx.lineTo(3.6, 3.6);
+      ctx.lineTo(6.8, 3.6);
+      ctx.moveTo(11.2, 3.6);
+      ctx.lineTo(14.4, 3.6);
+      ctx.lineTo(14.4, 6.8);
+      ctx.moveTo(14.4, 11.2);
+      ctx.lineTo(14.4, 14.4);
+      ctx.lineTo(11.2, 14.4);
+      ctx.moveTo(6.8, 14.4);
+      ctx.lineTo(3.6, 14.4);
+      ctx.lineTo(3.6, 11.2);
+      ctx.stroke();
+      break;
+    }
+    case "rotate": {
+      const cx = 9;
+      const cy = 9;
+      const r = 4.8;
+      const from = -Math.PI * 0.75;
+      const to = Math.PI * 0.65;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, from, to);
+      ctx.stroke();
+      head(ctx, cx + r * Math.cos(to), cy + r * Math.sin(to), to + Math.PI / 2, 3);
+      break;
+    }
+    case "crop": {
+      ctx.beginPath();
+      ctx.moveTo(6, 3.2);
+      ctx.lineTo(6, 12);
+      ctx.lineTo(14.8, 12);
+      ctx.moveTo(3.2, 6);
+      ctx.lineTo(12, 6);
+      ctx.lineTo(12, 14.8);
+      ctx.stroke();
+      break;
+    }
+    case "prev": {
+      ctx.beginPath();
+      ctx.moveTo(11, 4.6);
+      ctx.lineTo(6.6, 9);
+      ctx.lineTo(11, 13.4);
+      ctx.stroke();
+      break;
+    }
+    case "next": {
+      ctx.beginPath();
+      ctx.moveTo(7, 4.6);
+      ctx.lineTo(11.4, 9);
+      ctx.lineTo(7, 13.4);
+      ctx.stroke();
+      break;
+    }
+    case "imagePlus": {
+      ctx.beginPath();
+      ctx.roundRect(3.2, 4, 11.6, 10, 1.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(4.4, 12);
+      ctx.lineTo(7.4, 8.8);
+      ctx.lineTo(10, 11.2);
+      ctx.lineTo(11.8, 9.6);
+      ctx.lineTo(13.8, 12);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(11.4, 6.8, 1, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case "folder": {
+      ctx.beginPath();
+      ctx.moveTo(3.2, 5.4);
+      ctx.lineTo(7.4, 5.4);
+      ctx.lineTo(8.8, 6.8);
+      ctx.lineTo(14.8, 6.8);
+      ctx.lineTo(14.8, 13.6);
+      ctx.lineTo(3.2, 13.6);
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+    case "camera": {
+      ctx.beginPath();
+      ctx.roundRect(3.2, 5.2, 11.6, 8.4, 1.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(6.4, 5.2);
+      ctx.lineTo(7.4, 3.6);
+      ctx.lineTo(10.6, 3.6);
+      ctx.lineTo(11.6, 5.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(9, 9.4, 2.2, 0, Math.PI * 2);
+      ctx.stroke();
       break;
     }
   }

@@ -17,7 +17,7 @@ import type {
 import pavilionDusk from "../assets/pavilion_dusk.jpg";
 import studioDesk from "../assets/studio_desk.jpg";
 
-export type GalleryFilter = "images" | "folders" | "capture";
+export type GalleryFilter = "all" | "capture" | "folders";
 
 export const items = signal<GalleryItem[]>([]);
 export const folders = signal<ImportedFolder[]>([]);
@@ -26,7 +26,13 @@ export const activeId = signal<string | null>(null);
 export const captureSession = signal<CaptureSession | null>(null);
 export const view = signal<"viewer" | "annotate">("viewer");
 export const galleryCollapsed = signal(false);
-export const galleryFilter = signal<GalleryFilter>("images");
+let galleryAutoCollapsed = false;
+export const galleryFilter = signal<GalleryFilter>("all");
+export const settingsOpen = signal(false);
+export const launchAtLogin = signal(false);
+/** The keystroke the system took for the global screenshot hotkey; empty until it knows. */
+export const captureShortcutLabel = signal("");
+
 export const tool = signal<Tool>("arrow");
 /** Each tool's preset: the style the next mark of that tool is drawn with. */
 export const toolPresets = signal<Partial<Record<Tool, Preset>>>({
@@ -35,6 +41,7 @@ export const toolPresets = signal<Partial<Record<Tool, Preset>>>({
   ellipse: "outline",
   pen: "solid",
   highlight: "brush",
+  mosaic: "pixel",
   text: "medium",
 });
 export const color = signal("#F28B82");
@@ -57,6 +64,12 @@ export function openModeOf(id: string): "fit" | "actual" {
 export const draft = signal<Annotation | null>(null);
 export const region = signal<Rect | null>(null);
 export const ocrMode = signal(false);
+/** Interactive secondary crop state in the main window. */
+export const cropMode = signal(false);
+export const cropRect = signal<Rect | null>(null);
+/** On-canvas inline text editor state (image coordinates + draft text). */
+export const inlineText = signal<{ point: Pt; value: string } | null>(null);
+
 export const stageSize = signal({ width: 0, height: 0 });
 export const canUndo = signal(false);
 export const canRedo = signal(false);
@@ -86,6 +99,8 @@ export interface ScrollShotSession {
   height: number;
   warning: string | null;
   limitReached: boolean;
+  /** What the finish step is doing (合成中、已复制…), shown instead of the live stitch line. */
+  notice?: { text: string; tone: "info" | "success" | "error" };
 }
 
 /** Active long-screenshot session driving the click-through frame overlay. */
@@ -126,8 +141,9 @@ export const activeFolder = computed(
 export const filteredItems = computed(() => {
   const filter = galleryFilter();
   const list = items();
-  if (filter === "images") {
-    return list.filter((item) => !item.folderPath && item.source !== "capture");
+  if (filter === "all") {
+    const real = list.filter((item) => item.source !== "sample");
+    return real.length > 0 ? real : list;
   }
   if (filter === "folders") {
     const selected = activeFolderPath();
@@ -136,6 +152,54 @@ export const filteredItems = computed(() => {
   }
   return list.filter((item) => item.source === "capture");
 });
+
+/** Enters annotation mode, auto-collapsing the gallery to focus on the canvas. */
+export function enterAnnotate() {
+  ocrMode.set(false);
+  cropMode.set(false);
+  cropRect.set(null);
+  inlineText.set(null);
+  if (!galleryCollapsed()) {
+    galleryCollapsed.set(true);
+    galleryAutoCollapsed = true;
+  }
+  view.set("annotate");
+}
+
+/** Leaves annotation mode and restores the gallery if it was auto-collapsed. */
+export function exitAnnotate() {
+  ocrMode.set(false);
+  inlineText.set(null);
+  draft.set(null);
+  view.set("viewer");
+  if (galleryAutoCollapsed) {
+    galleryCollapsed.set(false);
+    galleryAutoCollapsed = false;
+  }
+}
+
+/** Toggles the gallery sidebar manually (clears any auto-collapse memory). */
+export function toggleGallery() {
+  galleryAutoCollapsed = false;
+  galleryCollapsed.set(!galleryCollapsed());
+}
+
+/** Enters or cancels interactive secondary crop mode. */
+export function startCrop() {
+  if (!activeItem()) {
+    notify("先打开一张图片", "info");
+    return;
+  }
+  ocrMode.set(false);
+  inlineText.set(null);
+  cropRect.set(null);
+  cropMode.set(true);
+}
+
+export function cancelCrop() {
+  cropMode.set(false);
+  cropRect.set(null);
+}
 
 let toastTimer: number | undefined;
 
@@ -210,7 +274,13 @@ export function addImages(
     pinned: image.pinned,
   }));
   for (const item of created) openMode.set(item.id, mode);
-  items.set([...created, ...items()]);
+
+  const addingReal = created.some((item) => item.source !== "sample");
+  // Once real user images or captures exist, retire bundled samples from the gallery.
+  const existing = addingReal
+    ? items().filter((item) => item.source !== "sample")
+    : items();
+  items.set([...created, ...existing]);
   if (select && created.length > 0) selectItem(created[0].id);
 }
 
@@ -260,7 +330,9 @@ export function replaceFolderImages(
     pinned: false,
   }));
 
-  const kept = items().filter((item) => item.folderPath !== folder.path);
+  const kept = items().filter(
+    (item) => item.folderPath !== folder.path && (created.length === 0 || item.source !== "sample"),
+  );
   items.set([...created, ...kept]);
 
   if (selectFirst || activeFolderPath() === null) {
@@ -303,7 +375,6 @@ export async function pinnedImages(): Promise<PinnedImageRecord[]> {
       }
       return records;
     }
-    // The first version stored bare paths; they were all loose image files.
     const legacy = await Storage.getItem(LEGACY_PINNED_IMAGES_KEY);
     if (!legacy) return [];
     const parsed = JSON.parse(legacy) as unknown;
@@ -312,7 +383,6 @@ export async function pinnedImages(): Promise<PinnedImageRecord[]> {
       .filter((path): path is string => typeof path === "string" && path.length > 0)
       .map((path) => ({ path }));
   } catch {
-    // Corrupt storage or a headless environment without Storage.
     return [];
   }
 }
@@ -331,11 +401,6 @@ async function savePinnedImages() {
   }
 }
 
-/**
- * Pins or unpins one loose picture and writes the set to Storage. `filePath`
- * is the file backing it: a capture has none until it is pinned, and unpinning
- * one passes `null` so the copy's path does not linger on the item.
- */
 export async function setImagePinned(
   id: string,
   pinned: boolean,
@@ -386,6 +451,9 @@ export function removeFolderState(path: string) {
     region.set(null);
     draft.set(null);
     ocrMode.set(false);
+    cropMode.set(false);
+    cropRect.set(null);
+    inlineText.set(null);
     syncHistory();
   }
 }
@@ -395,6 +463,9 @@ export function selectItem(id: string) {
   region.set(null);
   draft.set(null);
   ocrMode.set(false);
+  cropMode.set(false);
+  cropRect.set(null);
+  inlineText.set(null);
   syncHistory();
 }
 
@@ -418,6 +489,9 @@ export function deleteItem(id: string) {
     region.set(null);
     draft.set(null);
     ocrMode.set(false);
+    cropMode.set(false);
+    cropRect.set(null);
+    inlineText.set(null);
     syncHistory();
   }
 }
@@ -439,6 +513,30 @@ function patchItem(id: string, patch: (item: GalleryItem) => GalleryItem) {
   items.set(items().map((item) => (item.id === id ? patch(item) : item)));
 }
 
+/** Replaces the active image's bitmap/dimensions after an interactive crop. */
+export function replaceActiveCropped(
+  src: string,
+  width: number,
+  height: number,
+  annotations: Annotation[],
+) {
+  const id = activeId();
+  if (!id) return;
+  historyMap.delete(id);
+  syncHistory();
+  patchItem(id, (item) => ({
+    ...item,
+    src,
+    width,
+    height,
+    annotations,
+    ocr: emptyOcr(),
+  }));
+  cropMode.set(false);
+  cropRect.set(null);
+  fitToStage();
+}
+
 export function setOcr(id: string, ocr: OcrState) {
   patchItem(id, (item) => ({ ...item, ocr }));
 }
@@ -458,21 +556,24 @@ export function fitToStage() {
   const item = activeItem();
   const size = stageSize();
   if (!item || size.width === 0 || size.height === 0) return;
-  const padX = 88;
-  const padY = 148;
+  const padX = 72;
+  // Reserve generous vertical room so the floating bottom dock never overlaps the fitted picture.
+  const padTop = 36;
+  const padBottom = 140;
   const availW = Math.max(120, size.width - padX);
-  const availH = Math.max(120, size.height - padY);
+  const availH = Math.max(120, size.height - padTop - padBottom);
   const swapped = item.rotation % 180 !== 0;
   const width = swapped ? item.height : item.width;
   const height = swapped ? item.width : item.height;
   const next = Math.min(availW / width, availH / height, 1);
   zoom.set(Math.max(0.05, Math.round(next * 1000) / 1000));
-  pan.set({ x: 0, y: 0 });
+  // Shift the fitted centre slightly up to sit squarely in the safe area above the dock.
+  pan.set({ x: 0, y: -(padBottom - padTop) / 2 });
 }
 
 export function actualSize() {
   zoom.set(1);
-  pan.set({ x: 0, y: 0 });
+  pan.set({ x: 0, y: -24 });
 }
 
 export function zoomIn() {
