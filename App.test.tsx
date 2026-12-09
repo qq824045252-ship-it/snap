@@ -1,6 +1,14 @@
 import { expect, open, test } from "nsh/test";
-import { finishScrollCapture, togglePinImage } from "./src/io";
 import {
+  applyClipboardText,
+  copyRecognizedText,
+  finishScrollCapture,
+  readClipboardText,
+  recognizedText,
+  togglePinImage,
+} from "./src/io";
+import {
+  activeItem,
   addImages,
   enterAnnotate,
   exitAnnotate,
@@ -31,7 +39,15 @@ const DEFAULT_FILE: TestFile = {
 
 // A window this app would really have (main window: 1280×840, min 940×640). Headless
 // apps default to a 390-point phone viewport, where a desktop dock is clipped by design.
-function openDesktopApp(files: TestFile[] = [DEFAULT_FILE]) {
+function openDesktopApp(
+  files: TestFile[] = [DEFAULT_FILE],
+  clipboard: {
+    /** What the system clipboard holds as text (`Clipboard.readText`). */
+    text?: string;
+    /** What it answers when read (a thrown error stands in for a refusal). */
+    readError?: string;
+  } = {},
+) {
   return open("./App.tsx", {
     width: 1280,
     height: 840,
@@ -46,6 +62,10 @@ function openDesktopApp(files: TestFile[] = [DEFAULT_FILE]) {
       },
       nsh: {
         "Image.getSize": () => ({ width: 32, height: 32 }),
+        "Clipboard.readText": () => {
+          if (clipboard.readError) throw new Error(clipboard.readError);
+          return clipboard.text ?? "";
+        },
       },
     },
   });
@@ -265,4 +285,52 @@ test("a finished long shot says where its copy and file went", async () => {
   expect(notCopied.text).toContain("图片已存入图库并保存到 C:\\Pictures\\nshsnap\\long_120001.png");
   expect(notCopied.text).toContain("复制到剪贴板失败：剪贴板被其他程序占用");
   expect(notCopied.tone).toBe("error");
+});
+
+test("从剪贴板读文字：没有文字时什么都不动", async () => {
+  await openDesktopApp();
+  addImages(
+    [{ name: "clip-empty.png", src: TINY_PNG, width: 8, height: 8, source: "capture" }],
+    true,
+  );
+
+  const empty = applyClipboardText("   \n  ");
+  expect(empty.text).toBe("剪贴板里没有文字");
+  expect(empty.tone).toBe("info");
+  expect(activeItem()?.ocr.text).toBe("");
+});
+
+test("从剪贴板读文字把文字放进当前图片的 OCR 结果里", async () => {
+  await openDesktopApp();
+  addImages(
+    [{ name: "clip-body.png", src: TINY_PNG, width: 8, height: 8, source: "capture" }],
+    true,
+  );
+
+  const said = applyClipboardText("  第一行\n第二行  ");
+  expect(said.tone).toBe("success");
+  expect(said.text).toContain("已读入剪贴板文字");
+  expect(said.text).toContain("第一行 第二行");
+  const ocr = activeItem()!.ocr;
+  expect(ocr.status).toBe("ready");
+  expect(ocr.text).toBe("第一行\n第二行");
+  expect(ocr.lines.map((line) => line.text)).toEqual(["第一行", "第二行"]);
+  expect(ocr.statusText).toBe("剪贴板文字 7 字");
+});
+
+test("复制识别出的文字：没识别过就说没有，识别过就给出去", async () => {
+  await openDesktopApp();
+  addImages(
+    [{ name: "clip-copy.png", src: TINY_PNG, width: 8, height: 8, source: "capture" }],
+    true,
+  );
+
+  expect(recognizedText()).toBe("");
+  const none = await copyRecognizedText();
+  expect(none.text).toBe("还没有识别出的文字");
+  expect(none.tone).toBe("info");
+
+  applyClipboardText("识别好的文字");
+  expect(recognizedText()).toBe("识别好的文字");
+  expect((await copyRecognizedText()).tone).toBe("success");
 });

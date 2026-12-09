@@ -111,6 +111,20 @@ export const scrollShotSession = signal<ScrollShotSession | null>(null);
 export const scrollShotActive = signal(false);
 /** What the long capture is doing, for the tray tooltip (null when idle). */
 export const scrollShotStatus = signal<string | null>(null);
+/**
+ * The last thing a tray menu action did (从剪贴板读文字、复制识别出的文字). It
+ * shows in the tray tooltip for a few seconds, because the main window is
+ * usually hidden while the tray is in use and its toast would go unseen.
+ */
+export const trayMessage = signal<string | null>(null);
+let trayMessageTimer: number | undefined;
+
+/** Announces a tray action's outcome in the tooltip, then goes back to the usual one. */
+export function announceTrayAction(text: string) {
+  trayMessage.set(text);
+  if (trayMessageTimer !== undefined) clearTimeout(trayMessageTimer);
+  trayMessageTimer = setTimeout(() => trayMessage.set(null), 6000);
+}
 
 let scrollShotStop: (() => void) | null = null;
 let scrollShotCancel: (() => void) | null = null;

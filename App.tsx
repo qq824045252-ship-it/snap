@@ -11,9 +11,11 @@ import {
   applyCrop,
   cancelCapture,
   captureScreen,
+  copyRecognizedText,
   hideMainWindow,
   imagePathsFromArgs,
   openImagePaths,
+  readClipboardText,
   refreshImageDefault,
   registerImageApp,
   registerCaptureShortcut,
@@ -22,6 +24,8 @@ import {
   showMainWindow,
 } from "./src/io";
 import {
+  activeItem,
+  announceTrayAction,
   cancelCrop,
   captureSession,
   captureShortcutLabel,
@@ -38,11 +42,32 @@ import {
   step,
   toast,
   tool,
+  trayMessage,
   undo,
   view,
 } from "./src/state";
 
 let backgroundServiceStarted = false;
+
+/**
+ * Runs one tray menu clipboard action and says what it did, in the tooltip (the
+ * main window is usually hidden while the tray is in use) and, when it is up,
+ * in its toast too. A failure says why instead of disappearing. Text only: the
+ * tray hands text between the clipboard and the app, never pictures.
+ */
+async function trayClipboardAction(
+  action: () => Promise<{ text: string; tone: "info" | "success" | "error" }>,
+) {
+  let result: { text: string; tone: "info" | "success" | "error" };
+  try {
+    result = await action();
+  } catch (error) {
+    result = { text: error instanceof Error ? error.message : "操作失败", tone: "error" };
+  }
+  announceTrayAction(result.text);
+  const mainWin = Window.get("main");
+  if (mainWin?.state()?.visible) notify(result.text, result.tone);
+}
 
 function setupBackgroundService() {
   if (!desktopAvailable) return;
@@ -74,13 +99,18 @@ function setupBackgroundService() {
     const autoStart = launchAtLogin();
     const shortcutText = captureShortcutLabel();
     const running = scrollShotStatus();
+    const active = activeItem();
+    const recognized = (active?.ocr.text ?? "").trim().length;
+    const said = trayMessage();
     Tray.set({
       icon: trayIcon,
-      tooltip: running
-        ? `nshsnap · ${running}`
-        : shortcutText
-          ? `nshsnap · 后台常驻 (${shortcutText} 截图)`
-          : "nshsnap · 后台常驻",
+      tooltip: said
+        ? `nshsnap · ${said}`
+        : running
+          ? `nshsnap · ${running}`
+          : shortcutText
+            ? `nshsnap · 后台常驻 (${shortcutText} 截图)`
+            : "nshsnap · 后台常驻",
       onClick: () => showMainWindow(),
       menu: [
         {
@@ -90,6 +120,18 @@ function setupBackgroundService() {
         {
           label: "显示主窗口",
           onSelect: () => showMainWindow(),
+        },
+        { type: "separator" },
+        {
+          label: "从剪贴板读文字",
+          onSelect: () => void trayClipboardAction(readClipboardText),
+        },
+        {
+          label: recognized
+            ? `复制识别出的文字（${recognized} 字）`
+            : "复制识别出的文字（暂无）",
+          disabled: !recognized,
+          onSelect: () => void trayClipboardAction(copyRecognizedText),
         },
         { type: "separator" },
         {
