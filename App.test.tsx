@@ -1,12 +1,12 @@
 import { expect, open, test } from "nsh/test";
+import { finishScrollCapture, togglePinImage } from "./src/io";
 import {
-  applyClipboardText,
-  copyRecognizedText,
-  finishScrollCapture,
-  readClipboardText,
-  recognizedText,
-  togglePinImage,
-} from "./src/io";
+  clearClipboardHistory,
+  clipboardHistory,
+  clipboardLabel,
+  copyClipboardEntry,
+  recordClipboardText,
+} from "./src/clipboard";
 import {
   activeItem,
   addImages,
@@ -287,50 +287,52 @@ test("a finished long shot says where its copy and file went", async () => {
   expect(notCopied.tone).toBe("error");
 });
 
-test("从剪贴板读文字：没有文字时什么都不动", async () => {
-  await openDesktopApp();
-  addImages(
-    [{ name: "clip-empty.png", src: TINY_PNG, width: 8, height: 8, source: "capture" }],
-    true,
-  );
+test("剪贴板历史：最新在前、重复项提前、只留 10 条", async () => {
+  clearClipboardHistory();
+  recordClipboardText("第一条");
+  recordClipboardText("第二条");
+  expect(clipboardHistory()).toEqual(["第二条", "第一条"]);
 
-  const empty = applyClipboardText("   \n  ");
-  expect(empty.text).toBe("剪贴板里没有文字");
-  expect(empty.tone).toBe("info");
-  expect(activeItem()?.ocr.text).toBe("");
+  // 再复制一次旧的，它回到最前面，不留副本。
+  recordClipboardText("第一条");
+  expect(clipboardHistory()).toEqual(["第一条", "第二条"]);
+
+  // 空白不算一条。
+  expect(recordClipboardText("   \n ")).toBe(false);
+  expect(clipboardHistory()).toEqual(["第一条", "第二条"]);
+
+  for (let index = 0; index < 14; index += 1) recordClipboardText(`第 ${index} 条`);
+  expect(clipboardHistory()).toHaveLength(10);
+  expect(clipboardHistory()[0]).toBe("第 13 条");
 });
 
-test("从剪贴板读文字把文字放进当前图片的 OCR 结果里", async () => {
-  await openDesktopApp();
-  addImages(
-    [{ name: "clip-body.png", src: TINY_PNG, width: 8, height: 8, source: "capture" }],
-    true,
-  );
+test("剪贴板历史：菜单只显示一行，太长就截断", async () => {
+  expect(clipboardLabel("\n\n第一行有字\n第二行")).toBe("第一行有字");
+  expect(clipboardLabel("  多个   空格  ")).toBe("多个 空格");
+  const long = "啊".repeat(40);
+  const label = clipboardLabel(long);
+  expect(label).toHaveLength(31);
+  expect(label.endsWith("…")).toBe(true);
+});
 
-  const said = applyClipboardText("  第一行\n第二行  ");
+test("剪贴板历史：点一条会真的写进剪贴板，并提到最前面", async () => {
+  const app = await openDesktopApp();
+  await openOneImage(app);
+
+  clearClipboardHistory();
+  recordClipboardText("要粘的东西");
+  recordClipboardText("后来的");
+
+  const said = await copyClipboardEntry("要粘的东西");
   expect(said.tone).toBe("success");
-  expect(said.text).toContain("已读入剪贴板文字");
-  expect(said.text).toContain("第一行 第二行");
-  const ocr = activeItem()!.ocr;
-  expect(ocr.status).toBe("ready");
-  expect(ocr.text).toBe("第一行\n第二行");
-  expect(ocr.lines.map((line) => line.text)).toEqual(["第一行", "第二行"]);
-  expect(ocr.statusText).toBe("剪贴板文字 7 字");
+  expect(said.text).toContain("已复制到剪贴板");
+  expect(clipboardHistory()[0]).toBe("要粘的东西");
 });
 
-test("复制识别出的文字：没识别过就说没有，识别过就给出去", async () => {
-  await openDesktopApp();
-  addImages(
-    [{ name: "clip-copy.png", src: TINY_PNG, width: 8, height: 8, source: "capture" }],
-    true,
-  );
-
-  expect(recognizedText()).toBe("");
-  const none = await copyRecognizedText();
-  expect(none.text).toBe("还没有识别出的文字");
-  expect(none.tone).toBe("info");
-
-  applyClipboardText("识别好的文字");
-  expect(recognizedText()).toBe("识别好的文字");
-  expect((await copyRecognizedText()).tone).toBe("success");
+test("剪贴板历史：清空后菜单回到空状态", async () => {
+  clearClipboardHistory();
+  recordClipboardText("会没的");
+  expect(clipboardHistory()).toHaveLength(1);
+  clearClipboardHistory();
+  expect(clipboardHistory()).toEqual([]);
 });

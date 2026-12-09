@@ -11,11 +11,9 @@ import {
   applyCrop,
   cancelCapture,
   captureScreen,
-  copyRecognizedText,
   hideMainWindow,
   imagePathsFromArgs,
   openImagePaths,
-  readClipboardText,
   refreshImageDefault,
   registerImageApp,
   registerCaptureShortcut,
@@ -24,7 +22,6 @@ import {
   showMainWindow,
 } from "./src/io";
 import {
-  activeItem,
   announceTrayAction,
   cancelCrop,
   captureSession,
@@ -46,24 +43,23 @@ import {
   undo,
   view,
 } from "./src/state";
+import {
+  clearClipboardHistory,
+  clipboardHistory,
+  clipboardLabel,
+  copyClipboardEntry,
+  startClipboardWatch,
+  stopClipboardWatch,
+} from "./src/clipboard";
 
 let backgroundServiceStarted = false;
 
 /**
- * Runs one tray menu clipboard action and says what it did, in the tooltip (the
- * main window is usually hidden while the tray is in use) and, when it is up,
- * in its toast too. A failure says why instead of disappearing. Text only: the
- * tray hands text between the clipboard and the app, never pictures.
+ * Says what a tray menu action did, in the tooltip (the main window is usually
+ * hidden while the tray is in use) and, when it is up, in its toast too. A
+ * failure says why instead of disappearing.
  */
-async function trayClipboardAction(
-  action: () => Promise<{ text: string; tone: "info" | "success" | "error" }>,
-) {
-  let result: { text: string; tone: "info" | "success" | "error" };
-  try {
-    result = await action();
-  } catch (error) {
-    result = { text: error instanceof Error ? error.message : "操作失败", tone: "error" };
-  }
+function sayTrayAction(result: { text: string; tone: "info" | "success" | "error" }) {
   announceTrayAction(result.text);
   const mainWin = Window.get("main");
   if (mainWin?.state()?.visible) notify(result.text, result.tone);
@@ -95,13 +91,14 @@ function setupBackgroundService() {
     if (label) captureShortcutLabel.set(label);
   });
 
+  startClipboardWatch();
+
   effect(() => {
     const autoStart = launchAtLogin();
     const shortcutText = captureShortcutLabel();
     const running = scrollShotStatus();
-    const active = activeItem();
-    const recognized = (active?.ocr.text ?? "").trim().length;
     const said = trayMessage();
+    const history = clipboardHistory();
     Tray.set({
       icon: trayIcon,
       tooltip: said
@@ -121,17 +118,27 @@ function setupBackgroundService() {
           label: "显示主窗口",
           onSelect: () => showMainWindow(),
         },
-        { type: "separator" },
         {
-          label: "从剪贴板读文字",
-          onSelect: () => void trayClipboardAction(readClipboardText),
-        },
-        {
-          label: recognized
-            ? `复制识别出的文字（${recognized} 字）`
-            : "复制识别出的文字（暂无）",
-          disabled: !recognized,
-          onSelect: () => void trayClipboardAction(copyRecognizedText),
+          label: "剪贴板",
+          submenu: [
+            ...(history.length > 0
+              ? history.map((entry) => ({
+                  label: clipboardLabel(entry),
+                  onSelect: () => {
+                    void copyClipboardEntry(entry).then(sayTrayAction);
+                  },
+                }))
+              : [{ label: "（还没有复制过文字）", disabled: true }]),
+            { type: "separator" as const },
+            {
+              label: "清空历史",
+              disabled: history.length === 0,
+              onSelect: () => {
+                clearClipboardHistory();
+                sayTrayAction({ text: "已清空剪贴板历史", tone: "success" });
+              },
+            },
+          ],
         },
         { type: "separator" },
         {
@@ -152,7 +159,10 @@ function setupBackgroundService() {
         { type: "separator" },
         {
           label: "退出 nshsnap",
-          onSelect: () => Application.quit(),
+          onSelect: () => {
+            stopClipboardWatch();
+            Application.quit();
+          },
         },
       ],
     });

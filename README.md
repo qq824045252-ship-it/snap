@@ -36,7 +36,7 @@ target\debug\nsh-app-nshsnap-native-windows-host.exe --bundle .nsh\out\bundle.ns
 
 ```powershell
 $env:PATH = "$(Split-Path (rustup which cargo));$env:PATH"
-nsh test                          # 25 个用例通过（14 个界面 + 11 个 Rust；剪贴板写图回归默认 skip）
+nsh test                          # 26 个用例通过（15 个界面 + 11 个 Rust；剪贴板写图回归默认 skip）
 nsh build -o .nsh\out             # 增量约 1 秒
 nsh package --target windows -o .nsh\dist
 ```
@@ -91,7 +91,8 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `App.tsx` | 入口：一个 `Window`，里面是顶栏、图库、画布、工具条 |
 | `src/state.ts` | 全部状态与动作（信号、图库、标注历史、缩放平移、OCR 状态、提示） |
 | `src/draw.ts` | 一个绘制函数同时服务屏幕与导出：图片、标注、草稿、OCR 高亮、选区 |
-| `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、剪贴板 |
+| `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、写图到剪贴板 |
+| `src/clipboard.ts` | 托盘的剪贴板文字历史（轮询、去重、上限 10 条、持久化到 `Storage`） |
 | `src/capture.ts` | 截图覆层用到的合成与动作：裁选区 + 画标注、选区 OCR、复制、保存 |
 | `src/scrollshot.ts` | 长截图（滚动截图）的取帧循环：藏覆层、滚一次、等画面停住、拼一帧、结束时入库 |
 | `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`icons`、`Chip` |
@@ -156,12 +157,14 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 - 后台常驻：点主窗口的 `×` 只是隐藏到系统托盘（`Application.setQuitMode("explicit")`），已加载的
   `oar-ocr` 引擎和图库都留在内存里，再唤出是秒开；真正退出要走托盘菜单的「退出 nshsnap」。
   托盘图标（`assets/tray.svg`，SVG 模板，跟随 Windows / macOS 深浅色任务栏）左键唤出并聚焦主窗口，
-  右键菜单是「自定义截图 / 显示主窗口 / 从剪贴板读文字 / 复制识别出的文字 / 开机自启动（勾选）/ 退出」。
-  剪贴板两项**只处理文字，不处理图片**：`从剪贴板读文字` 把系统剪贴板里的纯文本读成当前选中图片的
-  OCR 结果（状态栏显示「剪贴板文字 N 字」，主窗口不弹出），`复制识别出的文字（N 字）` 把那张图的
-  识别结果写回剪贴板，没识别过时该项置灰并标「暂无」。两个动作的结果写在托盘提示上（6 秒后
-  恢复原来的「后台常驻 / 长截图进度」），主窗口正好开着时另弹一条 toast；失败说原因
-  （如「剪贴板被其他程序占用」），不静默。`nsh.json` 的
+  右键菜单是「自定义截图 / 显示主窗口 / 剪贴板 ▸ / 开机自启动（勾选）/ 退出」。
+  「剪贴板」展开是**最近复制过的文字历史**（最新在前，最多 10 条，单项只显示一行、过长截断），
+  点其中一条就把它写回系统剪贴板（之后在哪都能 `Ctrl+V`），底部是「清空历史」；没有历史时
+  第一行是灰掉的「（还没有复制过文字）」，清空项也置灰。历史**只收文字，不收图片**，存在
+  `Storage` 的 `nshsnap.clipboardHistory.v1`，退出再启动还在。nsh 的剪贴板没有「变化」事件，
+  所以用 900ms 轮询比对上一次的文本，只有真的变了才记一条；启动后第一次比对只记住当时的内容，
+  不会把启动前复制的文字悄悄塞进历史。动作结果写在托盘提示上（6 秒后恢复原来的
+  「后台常驻 / 长截图进度」），主窗口正好开着时另弹一条 toast；失败说原因，不静默。`nsh.json` 的
   `"singleInstance": true` 让重复启动只唤起已在跑的那个实例，不开第二个进程。
 - 从系统直接打开图片：`nsh.json` 的 `fileTypes` 声明 png / jpg / jpeg / webp / bmp / gif。
   **打包版**每次启动会把自己注册进 Windows 的「打开方式」（`HKCU\Software\Classes\<ProgID>` 与各扩展名的
@@ -187,7 +190,7 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 ### 剪贴板
 
 两条路是分开的：**图片**进出剪贴板走下面的多格式写图，**文字**走 nsh 自带的 `Clipboard.readText`
-与 `Clipboard.writeText`（托盘「从剪贴板读文字 / 复制识别出的文字」两项）。托盘那两项只动文字，
+与 `Clipboard.writeText`（托盘「剪贴板 ▸」的历史列表，见 `src/clipboard.ts`）。历史只动文字，
 不读也不写剪贴板里的图片。
 
 #### 图片：为什么不是 `Clipboard.writeImage`
@@ -259,7 +262,7 @@ cd ext/nshsnap-native && cargo test --offline --lib
 
 - 窗口打开，图库两张示例图，选中即适应窗口（68%）。
 - 保存 PNG 落盘成功：`~/Pictures/nshsnap/studio_desk_nshsnap_20261201-154927.png`，PNG 头合法、尺寸 1376×768 与原图一致。
-- `nsh test`：25 个用例全过（14 个界面断言 + 11 个 Rust 测试；剪贴板写图的回归测试 `#[ignore]` 默认跳过，见下）。前提见上面「让 nsh 自己也用官方 cargo」。
+- `nsh test`：26 个用例全过（15 个界面断言 + 11 个 Rust 测试；剪贴板写图的回归测试 `#[ignore]` 默认跳过，见下）。前提见上面「让 nsh 自己也用官方 cargo」。
 - 托盘常驻（2026-12-02 实测）：点 `×` 后主窗口 `IsWindowVisible=false`、进程仍在；再启动第二次只起一个进程。
 - 全局快捷键：`Alt+A` 被应用持有（`RegisterHotKey` 返回 `ERROR_HOTKEY_ALREADY_REGISTERED` 证明），
   隐身态按 `Alt+A` 能弹出 0,0–2560×1440 的全屏覆层，主窗口保持隐藏。
