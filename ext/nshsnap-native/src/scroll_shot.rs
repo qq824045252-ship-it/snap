@@ -8,7 +8,8 @@
 //!    moving scrollbar thumb never corrupts alignment.
 //! 3. Uses a 2D downsampled RGB + horizontal-gradient feature map with coarse-
 //!    to-fine 1px search — robust against WeChat/browser sub-pixel smooth
-//!    scrolling and ClearType antialiasing.
+//!    scrolling and ClearType antialiasing. The 16-column coarse map ranks
+//!    candidate shifts cheaply; only the top few are re-scored at 96 columns.
 //! 4. Never overwrites the last stitched anchor frame on `NoMatch`: if the user
 //!    scrolls too fast, the anchor stays intact so scrolling slightly back
 //!    resumes cleanly with zero missing bands.
@@ -28,6 +29,9 @@ const MAX_SHOT_HEIGHT: u32 = 24_000;
 const MIN_USABLE: u32 = 48;
 /// Horizontal downsampled columns per row (preserves RGB + horizontal gradient).
 const FEAT_COLS: usize = 96;
+/// Columns kept in the coarse feature map the shift search runs on first.
+/// The full `FEAT_COLS` map is only used to refine the few best candidates.
+const COARSE_COLS: usize = 16;
 /// Minimum informative (textured) rows needed to accept a shift.
 const MIN_INFORMATIVE_ROWS: u32 = 12;
 /// Maximum average per-column feature error (0..255 scale) for a valid match.
@@ -95,6 +99,9 @@ struct FrameFeatures {
     height: usize,
     /// `height * cols * 4`: `[r, g, b, grad_x]` per downsampled sample.
     data: Vec<u8>,
+    /// `height * coarse_cols * 4`: the same samples averaged into fewer columns.
+    coarse: Vec<u8>,
+    coarse_cols: usize,
     /// True if the row has non-trivial visual texture (flat blank rows do not vote).
     textured: Vec<bool>,
 }
@@ -113,7 +120,9 @@ impl FrameFeatures {
 
         let raw = img.as_raw();
         let row_bytes = w * 3;
+        let coarse_cols = COARSE_COLS.min(cols);
         let mut data = vec![0u8; h * cols * 4];
+        let mut coarse = vec![0u8; h * coarse_cols * 4];
         let mut textured = vec![false; h];
 
         for y in 0..h {
@@ -168,12 +177,32 @@ impl FrameFeatures {
                 dst_row[d + 3] = grad;
             }
             textured[y] = max_grad >= ROW_TEXTURE_MIN || u16::from(max_l.saturating_sub(min_l)) >= ROW_TEXTURE_MIN;
+
+            // Average the full row into the coarse map once per frame, so the
+            // candidate search reads 16 columns instead of 96.
+            let dst_coarse = &mut coarse[y * coarse_cols * 4..(y + 1) * coarse_cols * 4];
+            for c in 0..coarse_cols {
+                let from = c * cols / coarse_cols;
+                let to = ((c + 1) * cols / coarse_cols).max(from + 1).min(cols);
+                let mut sum = [0u32; 4];
+                for src in from..to {
+                    for (channel, value) in sum.iter_mut().enumerate() {
+                        *value += u32::from(dst_row[src * 4 + channel]);
+                    }
+                }
+                let count = (to - from) as u32;
+                for (channel, value) in sum.iter().enumerate() {
+                    dst_coarse[c * 4 + channel] = (value / count) as u8;
+                }
+            }
         }
 
         Self {
             cols,
             height: h,
             data,
+            coarse,
+            coarse_cols,
             textured,
         }
     }
@@ -182,6 +211,12 @@ impl FrameFeatures {
     fn row(&self, y: usize) -> &[u8] {
         let stride = self.cols * 4;
         &self.data[y * stride..(y + 1) * stride]
+    }
+
+    #[inline]
+    fn coarse_row(&self, y: usize) -> &[u8] {
+        let stride = self.coarse_cols * 4;
+        &self.coarse[y * stride..(y + 1) * stride]
     }
 }
 
@@ -251,6 +286,7 @@ fn score_shift(
     top: u32,
     usable: u32,
     shift: u32,
+    coarse: bool,
 ) -> (f32, u32) {
     let overlap = usable.saturating_sub(shift);
     let mut total_err = 0.0f32;
@@ -261,7 +297,12 @@ fn score_shift(
         if !curr.textured[yc] && !prev.textured[yp] {
             continue;
         }
-        total_err += row_error(prev.row(yp), curr.row(yc));
+        let (a, b) = if coarse {
+            (prev.coarse_row(yp), curr.coarse_row(yc))
+        } else {
+            (prev.row(yp), curr.row(yc))
+        };
+        total_err += row_error(a, b);
         textured_cnt += 1;
     }
     if textured_cnt < MIN_INFORMATIVE_ROWS {
@@ -290,7 +331,7 @@ fn find_best_shift(
     let mut coarse: Vec<(u32, f32, u32)> = Vec::with_capacity((max_shift / 2) as usize + 2);
     let mut s = 1u32;
     while s <= max_shift {
-        let (err, cnt) = score_shift(prev, curr, top, usable, s);
+        let (err, cnt) = score_shift(prev, curr, top, usable, s, true);
         if err < f32::MAX {
             coarse.push((s, err, cnt));
         }
@@ -301,15 +342,17 @@ fn find_best_shift(
     }
     coarse.sort_by(|a, b| a.1.total_cmp(&b.1));
 
-    // Fine 1px pass around the top 4 coarse minima.
+    // Fine 1px pass around the top 4 coarse minima. The coarse pass already
+    // tests every second shift, so ±1 covers each candidate's neighbourhood;
+    // ±2 would only re-score the neighbours' centres.
     let mut best_shift = 0u32;
     let mut best_err = f32::MAX;
     let mut best_cnt = 0u32;
     for &(center, _, _) in coarse.iter().take(4) {
-        let lo = center.saturating_sub(2).max(1);
-        let hi = (center + 2).min(max_shift);
+        let lo = center.saturating_sub(1).max(1);
+        let hi = (center + 1).min(max_shift);
         for cand in lo..=hi {
-            let (err, cnt) = score_shift(prev, curr, top, usable, cand);
+            let (err, cnt) = score_shift(prev, curr, top, usable, cand, false);
             if err < best_err {
                 best_err = err;
                 best_shift = cand;
@@ -609,12 +652,10 @@ impl Stitcher {
         }
         let slice_img = RgbImage::from_raw(self.width, actual_rows, rows)?;
         let out_h = ((actual_rows as f32 * scale).round() as u32).clamp(1, max_h);
-        let resized = image::imageops::resize(
-            &slice_img,
-            target_w,
-            out_h,
-            image::imageops::FilterType::Triangle,
-        );
+        // `thumbnail` is the crate's fast integer box filter: the panel shows
+        // this at a couple of hundred pixels wide, so its lower quality is
+        // invisible while it costs a fraction of a Triangle resize.
+        let resized = image::imageops::thumbnail(&slice_img, target_w, out_h);
         let mut jpeg = Vec::with_capacity(16 * 1024);
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 72);
         enc.encode_image(&resized).ok()?;
