@@ -201,7 +201,7 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 长截图在 `ScrollShot.finish()` 里直接用拼好的 `RgbImage` 写裸像素，省掉「Rust 编 PNG → JS →
 再解码 PNG」这一趟；普通截图仍走 `ClipboardImage.write`。
 
-- nsh 0.7.2 的 `Clipboard.writeImage` 在 Windows 上**只**写注册格式 `PNG`
+- nsh 0.7–0.9 的 `Clipboard.writeImage` 在 Windows 上**只**写注册格式 `PNG`
   （`nsh-platform-windows` 的 `Command::SetClipboardImage`）。浏览器、截图工具、nsh 自己都认这个格式，
   但微信 / QQ / Office / 画图只读 `CF_DIB` 系，于是「复制图像」在这些软件里粘不出来——这就是原来那个 bug。
 - **不写 `CF_BITMAP`**：GDI 位图属于写入进程，进程一退句柄就失效，而剪贴板仍然对外宣告这个格式；
