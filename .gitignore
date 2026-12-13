@@ -2,3 +2,5 @@
 target/
 dist/
 generated/
+# 本地 agent 会话状态（sourceharness 的工作目录），不进仓库
+.sourceharness/
