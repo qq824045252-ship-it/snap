@@ -12,6 +12,9 @@ mod shell;
 #[cfg(target_os = "windows")]
 mod backdrop;
 
+#[cfg(target_os = "linux")]
+mod backdrop_linux;
+
 use clipboard_image::ClipboardImage;
 pub(crate) use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -48,6 +51,14 @@ fn components(components: &nsh_platform_windows::Components) {
     // stay under this ceiling instead of the 256 MiB default.
     nsh_core::image::budget().set_limit(64 * 1024 * 1024);
     backdrop::register(components);
+}
+
+/// The Linux counterpart of the Windows backdrop: a GTK picture showing the
+/// same capture frame in the overlay.
+#[cfg(target_os = "linux")]
+#[nsh_core::element::native_components(linux)]
+fn components(components: &nsh_platform_linux::Components) {
+    backdrop_linux::register(components);
 }
 
 /// Escapes a string for JSON (UTF-8 in, ASCII-safe out is not required).

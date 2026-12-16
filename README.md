@@ -154,6 +154,12 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   覆层要自己把前台拿过来（`Screen.focusOverlay`：先 `AttachThreadInput` 到前台线程再
   `SetForegroundWindow`，Windows 只认这一种），否则热键唤出的窗口没有键盘焦点，Enter/Esc 会落到
   下面的程序里。**不注册任何全局的 Enter**——那会把整个系统的回车键劫走。
+  Linux / Wayland 没有应用自己抓键这回事：快捷键走 xdg-desktop-portal 的
+  `GlobalShortcuts`，应用注册的 id 是 `<app id>:<快捷键>`（`dev.nshsnap.desktop:alt+a`，
+  `hyprctl globalshortcuts` 能看到），按键要在合成器里派发给它才生效。Hyprland（Omarchy）
+  在 `~/.config/hypr/bindings.lua` 写
+  `o.bind("ALT + A", "nshsnap 截图", hl.dsp.global("dev.nshsnap.desktop:alt+a"))`，
+  纯 Hyprland 配置里是 `bind = ALT, A, global, dev.nshsnap.desktop:alt+a`；改完 `hyprctl reload`。
 - 后台常驻：点主窗口的 `×` 只是隐藏到系统托盘（`Application.setQuitMode("explicit")`），已加载的
   `oar-ocr` 引擎和图库都留在内存里，再唤出是秒开；真正退出要走托盘菜单的「退出 nshsnap」。
   托盘图标（`assets/tray.svg`，SVG 模板，跟随 Windows / macOS 深浅色任务栏）左键唤出并聚焦主窗口，

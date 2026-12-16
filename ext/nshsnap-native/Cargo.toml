@@ -22,6 +22,11 @@ oar-ocr = { version = "0.11" }
 # The clipboard writer sets CF_DIB / CF_DIBV5 / CF_BITMAP itself: the platform's
 # `Clipboard.writeImage` only puts the registered "PNG" format on the Windows
 # clipboard, which WeChat, QQ, Office and Paint do not paste.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The capture overlay's backdrop is a GTK picture on Linux, the counterpart of
+# the Direct2D component below.
+nsh-platform-linux = { version = "0.9.0", default-features = false }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # The overlay draws the captured frame with Direct2D through this crate's
 # `NativeComponent`, so the 2560×1440 pixels never become a PNG data URL.

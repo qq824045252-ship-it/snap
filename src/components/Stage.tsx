@@ -298,6 +298,7 @@ export function Stage() {
 
   return (
     <View
+      testID="annotate-stage"
       style={{ flex: 1, position: "relative", backgroundColor: "#131314", overflow: "hidden" }}
       onLayout={(event) =>
         stageSize.set({ width: event.bounds.size.width, height: event.bounds.size.height })
@@ -361,6 +362,14 @@ export function Stage() {
           const top = Math.max(12, Math.min(size.height - 130, pos.y - 16));
           return (
             <View
+              testID="inline-text-editor"
+              // The box sits on the stage's touch surface: a press that lands in
+              // it is the input's (typing, caret) and must not read as a click
+              // on the picture, which would move the box to where it was struck.
+              onTouchStart={(event) => event.stopPropagation()}
+              onTouchMove={(event) => event.stopPropagation()}
+              onTouchEnd={(event) => event.stopPropagation()}
+              onTouchCancel={(event) => event.stopPropagation()}
               style={{
                 position: "absolute",
                 left,

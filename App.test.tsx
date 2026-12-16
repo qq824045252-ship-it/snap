@@ -329,6 +329,43 @@ test("剪贴板历史：点一条会真的写进剪贴板，并提到最前面",
   expect(clipboardHistory()[0]).toBe("要粘的东西");
 });
 
+test("标注文字：点输入框不会把文字框挪走", async () => {
+  const app = await openDesktopApp();
+  await openOneImage(app);
+  await app.press("标注");
+  await app.press("文字");
+
+  // Lay a text box down on the picture.
+  await app.touch([
+    {
+      id: 1,
+      actions: [
+        { type: "down", target: "id:annotate-stage", position: { x: 400, y: 300 } },
+        { type: "up" },
+      ],
+    },
+  ]);
+  const placed = app.layout("id:inline-text-editor");
+  expect(placed).toBeTruthy();
+
+  // Clicking inside the box is the input's: the stage underneath must not
+  // hear it as a new click on the picture and move the box.
+  await app.touch([
+    {
+      id: 1,
+      actions: [
+        { type: "down", target: "id:inline-text-editor", position: { x: 40, y: 18 } },
+        { type: "up" },
+      ],
+    },
+  ]);
+  expect(app.layout("id:inline-text-editor")).toEqual(placed);
+
+  // And what is typed goes into that same box.
+  await app.type("id:inline-text-editor", "标注一下");
+  expect(app.value("id:inline-text-editor")).toBe("标注一下");
+});
+
 test("剪贴板历史：清空后菜单回到空状态", async () => {
   clearClipboardHistory();
   recordClipboardText("会没的");
