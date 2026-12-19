@@ -39,6 +39,11 @@ const ARROW_STYLES: Record<string, { head: ArrowHead; dashed: boolean }> = {
 /** Text sizes by preset, in image pixels. */
 const TEXT_SIZES: Record<string, number> = { small: 18, medium: 24, large: 34 };
 
+/** The font size (in image pixels) a text annotation preset draws at. */
+export function textSizeFor(preset?: string): number {
+  return TEXT_SIZES[preset ?? "medium"] ?? TEXT_SIZES.medium;
+}
+
 /** Muted neutral palette for deterministic privacy mosaic blocks. */
 const MOSAIC_TONES = ["#242629", "#34373B", "#464A50", "#2C2F33", "#3D4147"];
 
@@ -229,7 +234,7 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       break;
     }
     case "text": {
-      const size = TEXT_SIZES[a.preset ?? "medium"] ?? TEXT_SIZES.medium;
+      const size = textSizeFor(a.preset);
       ctx.font = `600 ${size}px "DM Sans", sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";

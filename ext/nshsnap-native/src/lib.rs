@@ -9,6 +9,9 @@ mod capture;
 mod scroll_shot;
 mod shell;
 
+#[cfg(target_os = "linux")]
+mod window_linux;
+
 #[cfg(target_os = "windows")]
 mod backdrop;
 
@@ -402,6 +405,26 @@ mod foreground {
 }
 
 fn collect_windows(mon_x: i32, mon_y: i32, mon_w: u32, mon_h: u32, img_w: u32, img_h: u32) -> String {
+    // Wayland compositors don't publish their native windows through X11, so
+    // Linux asks the compositor's IPC first (Hyprland/`hyprctl`) and only falls
+    // back to xcap for X11 sessions and compositors without an IPC we speak.
+    #[cfg(target_os = "linux")]
+    if let Some(windows) =
+        window_linux::collect_windows(mon_x, mon_y, mon_w, mon_h, img_w, img_h)
+    {
+        return windows;
+    }
+    collect_windows_xcap(mon_x, mon_y, mon_w, mon_h, img_w, img_h)
+}
+
+fn collect_windows_xcap(
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: u32,
+    mon_h: u32,
+    img_w: u32,
+    img_h: u32,
+) -> String {
     let Ok(all) = xcap::Window::all() else {
         return String::new();
     };

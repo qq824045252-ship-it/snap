@@ -5,7 +5,7 @@ import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
 import { SCROLL_PANEL_MAX_HEIGHT, SCROLL_PANEL_MIN_HEIGHT, SCROLL_PANEL_WIDTH, runScrollShot } from "../scrollshot";
-import { drawAnnotation } from "../draw";
+import { drawAnnotation, textSizeFor } from "../draw";
 import {
   color,
   nextId,
@@ -92,16 +92,84 @@ const SCREEN_MARGIN = 8;
 /** Used until the toolbar has laid itself out once. */
 const TOOLBAR_ESTIMATE = { width: 720, height: 76 };
 
+/** The area one annotation actually paints, in overlay points. */
+function annotationViewBounds(annotation: Annotation, vp: Viewport): Rect | null {
+  const pts = annotation.points;
+  if (pts.length === 0) return null;
+  const toX = (x: number) => vp.x + x * vp.scale;
+  const toY = (y: number) => vp.y + y * vp.scale;
+
+  if (annotation.tool === "text") {
+    const p = pts[0];
+    const size = textSizeFor(annotation.preset) * vp.scale;
+    const pad = 4;
+    let width = 0;
+    for (const ch of Array.from(annotation.text ?? "")) {
+      width += (ch.codePointAt(0) ?? 0) > 0x2e7f ? size : size * 0.62;
+    }
+    return {
+      x: toX(p.x) - pad,
+      y: toY(p.y) - pad,
+      width: Math.max(size * 0.6, width) + pad * 2,
+      height: size * 1.25 + pad * 2,
+    };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    const x = toX(p.x);
+    const y = toY(p.y);
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  let pad = annotation.width / 2 + 4;
+  if (annotation.tool === "highlight") {
+    pad = annotation.preset === "block" ? 6 : annotation.width * 2 + 4;
+  } else if (annotation.tool === "step") {
+    pad = Math.max(annotation.width * 3.4, 13) + 4;
+  } else if (annotation.tool === "arrow") {
+    pad = Math.max(annotation.width * 3.2, 10) + 4;
+  }
+  return {
+    x: minX - pad,
+    y: minY - pad,
+    width: Math.max(1, maxX - minX) + pad * 2,
+    height: Math.max(1, maxY - minY) + pad * 2,
+  };
+}
+
+function intersectRect(a: Rect, b: Rect): Rect | null {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.width, b.x + b.width);
+  const bottom = Math.min(a.y + a.height, b.y + b.height);
+  if (right <= x || bottom <= y) return null;
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+function overlapArea(a: Rect, b: Rect): number {
+  const overlap = intersectRect(a, b);
+  return overlap ? overlap.width * overlap.height : 0;
+}
+
 /**
  * Where the toolbar goes for a selection: under it, as a screenshot tool does,
  * so it never covers the pixels being marked up; above it when the bottom of
  * the screen is in the way, and pinned to the screen edge only when neither
- * side has room (a selection as tall as the screen).
+ * side has room (a selection as tall as the screen). A pinned toolbar can land
+ * inside the selection, so the marks already on the shot (and the one being
+ * drawn) are obstacles: it moves to another edge instead of sitting on them.
  */
 function placeToolbar(
   selectionView: { x: number; y: number; width: number; height: number },
   toolbar: { width: number; height: number },
   screen: { width: number; height: number },
+  obstacles: Rect[] = [],
 ) {
   const width = toolbar.width > 0 ? toolbar.width : TOOLBAR_ESTIMATE.width;
   const height = toolbar.height > 0 ? toolbar.height : TOOLBAR_ESTIMATE.height;
@@ -110,15 +178,41 @@ function placeToolbar(
 
   const below = selectionView.y + selectionView.height + TOOLBAR_GAP;
   const above = selectionView.y - height - TOOLBAR_GAP;
-  let top: number;
-  if (below + height <= screen.height - SCREEN_MARGIN) {
-    top = below;
-  } else if (above >= SCREEN_MARGIN) {
-    top = above;
-  } else {
-    top = Math.max(SCREEN_MARGIN, screen.height - height - SCREEN_MARGIN);
+  const candidates: number[] = [];
+  const push = (value: number) => {
+    const top = Math.min(
+      Math.max(SCREEN_MARGIN, value),
+      Math.max(SCREEN_MARGIN, screen.height - height - SCREEN_MARGIN),
+    );
+    if (!candidates.some((existing) => Math.abs(existing - top) < 0.5)) {
+      candidates.push(top);
+    }
+  };
+  if (below + height <= screen.height - SCREEN_MARGIN) push(below);
+  if (above >= SCREEN_MARGIN) push(above);
+  // Neither side fits, or both are taken: stay on screen and try the inside
+  // edges and middle of the selection, in that order.
+  push(Math.max(SCREEN_MARGIN, screen.height - height - SCREEN_MARGIN));
+  push(selectionView.y + TOOLBAR_GAP);
+  push(selectionView.y + selectionView.height - height - TOOLBAR_GAP);
+  push(selectionView.y + (selectionView.height - height) / 2);
+
+  const visible = obstacles
+    .map((rect) => intersectRect(rect, selectionView))
+    .filter((rect): rect is Rect => rect !== null);
+
+  let chosenTop = candidates[0];
+  let chosenScore = Infinity;
+  for (const top of candidates) {
+    const bar = { x: left, y: top, width, height };
+    const score = visible.reduce((sum, rect) => sum + overlapArea(bar, rect), 0);
+    if (score < chosenScore - 0.5) {
+      chosenScore = score;
+      chosenTop = top;
+    }
+    if (score === 0) break;
   }
-  return { left, top };
+  return { left, top: chosenTop };
 }
 
 function drawOverlay(
@@ -659,6 +753,13 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     const session = props.session();
     if (!sel || size.width === 0 || size.height === 0) return { left: 0, top: 0 };
     const vp = fitViewport(size.width, size.height, session.width, session.height);
+    const obstacles: Rect[] = [];
+    const all = annotations();
+    const currentDraft = draft();
+    for (const annotation of currentDraft ? [...all, currentDraft] : all) {
+      const bounds = annotationViewBounds(annotation, vp);
+      if (bounds) obstacles.push(bounds);
+    }
     return placeToolbar(
       {
         x: vp.x + sel.x * vp.scale,
@@ -668,6 +769,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
       },
       toolbarSize(),
       size,
+      obstacles,
     );
   };
 
