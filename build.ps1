@@ -66,6 +66,34 @@ try {
 $exe = Join-Path $Native 'nshsnap.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "打包跑完了但没有 $exe" }
 
+# nsh.json 里设置了 "updater" 后，nsh package 会额外写出按发布命名的更新归档：
+# nshsnap-<version>-windows-<arch>.zip（不再是 nshsnap.zip）。
+$app = Get-Content -LiteralPath (Join-Path $Root 'nsh.json') -Raw | ConvertFrom-Json
+$appVersion = [string]$app.version
+$releaseRepo = [string]$app.updater.github
+$releaseTag = "v$appVersion"
+$releaseBase = "https://github.com/$releaseRepo/releases/download/$releaseTag"
+
+$archive = Get-ChildItem -LiteralPath $Stage -Filter "nshsnap-$appVersion-windows-*.zip" -File -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $archive) {
+    throw "打包产物里没有更新归档 nshsnap-$appVersion-windows-*.zip（nsh.json 的 updater 是否生效？）"
+}
+
+Write-Step '→ nsh update-manifest（生成 latest.json）...'
+$manifestArgs = @('update-manifest', $archive.FullName, '--base-url', $releaseBase, '-o', $Stage)
+$notes = Join-Path $Root 'CHANGES.md'
+if (Test-Path -LiteralPath $notes) { $manifestArgs += @('--notes', $notes) }
+Push-Location $Root
+try {
+    & nsh @manifestArgs
+    if ($LASTEXITCODE -ne 0) { throw "nsh update-manifest 失败（exit $LASTEXITCODE）" }
+} finally {
+    Pop-Location
+}
+$manifest = Join-Path $Stage 'latest.json'
+if (-not (Test-Path -LiteralPath $manifest)) { throw "update-manifest 跑完了但没有 $manifest" }
+
 Write-Step "→ 覆盖 $Out ..."
 New-Item -ItemType Directory -Path $Out -Force | Out-Null
 # 先删旧的 nsh\，否则换过名的资源会留在交付目录里
@@ -75,8 +103,14 @@ if (Test-Path -LiteralPath $staleNsh) { Remove-Item -LiteralPath $staleNsh -Recu
 # robocopy：0–7 是成功（1 表示复制了文件），8 以上才是失败
 if ($LASTEXITCODE -ge 8) { throw "复制到 $Out 失败（robocopy exit $LASTEXITCODE）" }
 
-$zipSource = Join-Path $Stage 'nshsnap.zip'
+$zipSource = $archive.FullName
 if (Test-Path -LiteralPath $zipSource) { Copy-Item -LiteralPath $zipSource -Destination $Zip -Force }
+
+# 更新发布要上传到 GitHub Release 的两个文件：归档和 latest.json
+$distDir = Join-Path $Repo 'dist'
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+Copy-Item -LiteralPath $archive.FullName -Destination (Join-Path $distDir $archive.Name) -Force
+Copy-Item -LiteralPath $manifest -Destination (Join-Path $distDir 'latest.json') -Force
 
 $copied = Join-Path $Out 'nshsnap.exe'
 if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $copied).Hash) {
@@ -91,4 +125,5 @@ if (Test-Path -LiteralPath $Zip) {
     $zipSize = [math]::Round((Get-Item -LiteralPath $Zip).Length / 1MB, 1)
     Write-Host "  整包：$Zip  ($zipSize MB)" -ForegroundColor Green
 }
+Write-Host "  发布：把 $($archive.Name) 和 latest.json（都在 dist\）上传到 GitHub Release $releaseTag" -ForegroundColor Green
 exit 0

@@ -51,6 +51,7 @@ import {
   startClipboardWatch,
   stopClipboardWatch,
 } from "./src/clipboard";
+import { checkUpdate, updateState } from "./src/update";
 
 let backgroundServiceStarted = false;
 
@@ -93,12 +94,20 @@ function setupBackgroundService() {
 
   startClipboardWatch();
 
+  // Check GitHub Releases for a newer release a few seconds after start. Quiet:
+  // a failure shows only when the user checks from 设置 or the tray menu.
+  setTimeout(() => {
+    void checkUpdate({ quiet: true });
+  }, 3000);
+
   effect(() => {
     const autoStart = launchAtLogin();
     const shortcutText = captureShortcutLabel();
     const running = scrollShotStatus();
     const said = trayMessage();
     const history = clipboardHistory();
+    const update = updateState();
+    const hasUpdate = update.phase === "available" && update.update !== null;
     Tray.set({
       icon: trayIcon,
       tooltip: said
@@ -154,6 +163,20 @@ function setupBackgroundService() {
               .catch(() => {
                 notify("设置开机自启动失败", "error");
               });
+          },
+        },
+        { type: "separator" },
+        {
+          label: hasUpdate
+            ? `有可用更新 v${update.update?.version ?? ""}`
+            : "检查更新",
+          onSelect: () => {
+            showMainWindow();
+            settingsOpen.set(true);
+            const phase = updateState().phase;
+            if (phase === "idle" || phase === "uptodate" || phase === "error") {
+              void checkUpdate();
+            }
           },
         },
         { type: "separator" },

@@ -93,6 +93,7 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `src/draw.ts` | 一个绘制函数同时服务屏幕与导出：图片、标注、草稿、OCR 高亮、选区 |
 | `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、写图到剪贴板 |
 | `src/clipboard.ts` | 托盘的剪贴板文字历史（轮询、去重、上限 10 条、持久化到 `Storage`） |
+| `src/update.ts` | 应用内更新：`nsh/updater` 的检查、下载、重启安装 / 退出时安装状态与动作 |
 | `src/capture.ts` | 截图覆层用到的合成与动作：裁选区 + 画标注、选区 OCR、复制、保存 |
 | `src/scrollshot.ts` | 长截图（滚动截图）的取帧循环：藏覆层、滚一次、等画面停住、拼一帧、结束时入库 |
 | `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`icons`、`Chip` |
@@ -115,7 +116,9 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 - 纯本地 OCR：`oar-ocr` + PP-OCRv6 Small（ONNX Runtime，静态链进 exe），模型和字表都编进二进制；
   支持整图或框选区域（`框选 OCR` → 拖框即识别），识别结果直接进剪贴板。
 - 截屏：点「截图」时主窗口先隐藏，`xcap` 抓主显示器的同时枚举桌面上可见窗口
-  （按 Z 序、排除自己与桌面外壳、按 DPI 折算成截屏像素坐标），然后在无边框全屏覆层里选：
+  （按 Z 序、排除自己与桌面外壳、按 DPI 折算成截屏像素坐标；Linux/Wayland 下
+  `xcap` 看不到原生 Wayland 窗口，Hyprland 会话改走 `hyprctl` 读取 clients/monitors，
+  只保留当前显示器活动工作区的窗口，按焦点历史排 Z 序，X11 仍用 `xcap`），然后在无边框全屏覆层里选：
   悬停高亮窗口、单击选中该窗口、拖出自定义区域。选区确定后**工具条贴着选区出现**
   （默认在选区下方；下方放不下就翻到上方，两边都不够才钉在屏幕底边），左边与选区对齐、
   永远在屏幕内。工具条是**一行图标**：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字、
@@ -255,6 +258,7 @@ cd ext/nshsnap-native && cargo test --offline --lib
   "homeDir": true,
   "clipboard": true,
   "picker": true,
+  "openUrl": true,
   "fs": { "read": ["${homeDir}"], "write": ["${homeDir}"] }
 }
 ```
@@ -262,7 +266,53 @@ cd ext/nshsnap-native && cargo test --offline --lib
 少 `application` 的话主窗口、菜单、退出都不会授予（日志会提示），少 `fs.write` 则保存 PNG 报
 `filesystem write of ... is not granted`。
 
+## 应用内更新
+
+`nsh.json` 里声明了 GitHub Releases 作为更新源：
+
+```json
+"updater": { "github": "qq824045252-ship-it/snap" }
+```
+
+应用用 `nsh/updater` 完成检查、下载和替换自身（`src/update.ts` + `UpdatePanel.tsx`）：
+
+- 启动 3 秒后静默检查一次（失败不打扰）；有新版时弹 toast 提示「可在设置里更新」。
+- 「设置 → 应用更新」显示当前版本、手动「检查更新」、更新说明（`notes`），
+  下载进度、以及「立即重启安装」（`installAndRestart`）/「退出时安装」（`installOnQuit`）。
+- 托盘菜单也有「检查更新」，有新版时菜单项直接显示目标版本号。
+- 装在不允许写入的位置或移动端（`canInstall === false`）时改为「前往下载页」（`openUrl(update.url)`）。
+- 开发运行（`nsh run`/`nsh test`）里 `checkForUpdate` 返回 null，界面停留在「已是最新版本」。
+
+更新清单的校验由 nsh 负责：只接受更新的版本、HTTPS、归档大小与 SHA-256 都核对；
+如果以后配置 `updater.publicKey`，清单签名也会验证（`nsh keygen keys/update`，
+私钥 `keys/update.secret` 别进仓库，发布时 `nsh update-manifest --key`）。
+目前未配置 `publicKey`，走 GitHub Releases 的未签名清单。
+
+### 发布流程
+
+1. 改 `nsh.json` 的 `version`（semver，必须比上一版大）和 `build`。
+2. 跑 `build.cmd`（Windows）：`nsh package` 会产出按发布命名的归档
+   `nshsnap-<version>-windows-<arch>.zip`；随后脚本自动调用 `nsh update-manifest`，
+   用 `--base-url https://github.com/qq824045252-ship-it/snap/releases/download/v<version>`
+   生成 `latest.json`（根目录有 `CHANGES.md` 时自动作为更新说明写入）。
+   产物都落在 `dist\\`（归档、`latest.json` 和交付副本）。
+3. 在 GitHub 建标签 `v<version>` 的 Release（不能是 draft 或 prerelease），
+   把 `dist\\nshsnap-<version>-windows-<arch>.zip` 和 `dist\\latest.json` 作为资产上传。
+   App 读的是 `releases/latest/download/latest.json`，只提供更新的版本，旧清单不会降级。
+4. 装过旧版的用户（≤ 0.3.2，没有内置更新检查）需要手动安装一次带更新能力的新版；
+   从下一版起就能在应用内收到更新。
+
+> 多点平台发布时，在每个平台各跑一次 `nsh package`（macOS 需 `--sign`），
+> 用同一条 `nsh update-manifest` 把所有归档一起写进同一份 `latest.json`。
+
 ## 验证到哪一步
+
+> Linux 构建前置（本次实测环境）：`nshsnap-native` 依赖的 `libspa-sys` 用 `bindgen` 生成绑定，
+> 需要 `libclang` 和 clang 的资源目录头文件（`stdbool.h` 等）。本机已把 clang 23 解包在
+> `~/.local/opt/clang/usr/`，并在 `~/.bashrc` 里导出：
+> `LIBCLANG_PATH=~/.local/opt/clang/usr/lib`、
+> `BINDGEN_EXTRA_CLANG_ARGS="-resource-dir=$HOME/.local/opt/clang/usr/lib/clang/23"`。
+> 少了这两个变量 `nsh test` / `nsh build` 会在 `libspa-sys` 的 build script 报找不到 `libclang` 或 `stdbool.h`。
 
 已验证（Windows，1280×840 窗口，`nsh check` 通过）：
 

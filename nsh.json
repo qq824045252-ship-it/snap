@@ -3,6 +3,9 @@
   "id": "dev.nshsnap.desktop",
   "version": "0.3.2",
   "build": 6,
+  "updater": {
+    "github": "qq824045252-ship-it/snap"
+  },
   "icon": "assets/icon.png",
   "singleInstance": true,
   "fileTypes": [
@@ -24,6 +27,7 @@
     "homeDir": true,
     "clipboard": true,
     "picker": true,
+    "openUrl": true,
     "fs": {
       "read": ["${homeDir}"],
       "write": ["${homeDir}"]

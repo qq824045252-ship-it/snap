@@ -24,6 +24,7 @@ import {
 } from "../state";
 import { Divider, IconButton } from "./AnnotateControls";
 import { Chip } from "./Chip";
+import { UpdatePanel } from "./UpdatePanel";
 
 export function SettingsPopover() {
   return (
@@ -142,6 +143,9 @@ export function SettingsPopover() {
               />
             </View>
           </If>
+
+          {/* In-app update */}
+          <UpdatePanel />
 
           {/* Shortcut info */}
           <View
