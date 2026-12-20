@@ -29,7 +29,7 @@ import {
   TOOL_BUTTONS,
   presetOptions,
 } from "./AnnotateControls";
-import { Chip } from "./Chip";
+import { Button } from "nsh-omarchy";
 
 export { COLOURS, Divider, Swatch };
 
@@ -107,9 +107,10 @@ export function ViewerDock() {
 
         <Divider />
 
-        <Chip
+        <Button
           label="标注"
-          tone="primary"
+          variant="primary"
+          size="small"
           disabled={!activeItem()}
           onPress={enterAnnotate}
         />

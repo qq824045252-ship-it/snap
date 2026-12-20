@@ -1,4 +1,6 @@
+import { token } from "nsh";
 import type { CanvasProps } from "nsh";
+import { fxPatch } from "./fx";
 import type { Annotation, ArrowHead, GalleryItem, OcrLine, Pt, Rect } from "./types";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
@@ -25,7 +27,14 @@ export interface Scene {
   includeImage: boolean;
 }
 
-const ACCENT = "#A8C7FA";
+/** Theme accent for selections, OCR highlights and mosaic placeholders. */
+function accentColor(): string {
+  return token("primary");
+}
+
+function backgroundColor(): string {
+  return token("background");
+}
 
 /** What each arrow preset draws: its head and whether its line is dashed. */
 const ARROW_STYLES: Record<string, { head: ArrowHead; dashed: boolean }> = {
@@ -43,9 +52,6 @@ const TEXT_SIZES: Record<string, number> = { small: 18, medium: 24, large: 34 };
 export function textSizeFor(preset?: string): number {
   return TEXT_SIZES[preset ?? "medium"] ?? TEXT_SIZES.medium;
 }
-
-/** Muted neutral palette for deterministic privacy mosaic blocks. */
-const MOSAIC_TONES = ["#242629", "#34373B", "#464A50", "#2C2F33", "#3D4147"];
 
 /** The centre the image is drawn around, in view points. */
 export function centreOf(size: Size, pan: Pt): Pt {
@@ -190,34 +196,23 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       break;
     }
     case "mosaic": {
+      // Real pixel mosaic/blur computed by Rust: draw the cached patch at its
+      // image-pixel rectangle, or a thin dashed placeholder while it renders.
       const rx = Math.min(first.x, last.x);
       const ry = Math.min(first.y, last.y);
       const rw = Math.abs(last.x - first.x);
       const rh = Math.abs(last.y - first.y);
       if (rw < 2 || rh < 2) break;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(rx, ry, rw, rh);
-      ctx.clip();
-      if (a.preset === "blur") {
-        // Soft frosted privacy shield that obscures sensitive text on light or dark UIs.
-        ctx.fillStyle = "rgba(38, 40, 44, 0.94)";
-        ctx.fillRect(rx, ry, rw, rh);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-        ctx.lineWidth = Math.max(1, 1.5 / zoom);
-        ctx.strokeRect(rx, ry, rw, rh);
-      } else {
-        const cell = Math.max(8, Math.round(lw * 2.4));
-        const cols = Math.ceil(rw / cell);
-        const rows = Math.ceil(rh / cell);
-        for (let r = 0; r < rows; r += 1) {
-          for (let c = 0; c < cols; c += 1) {
-            const hash = Math.abs((r * 73 + c * 37 + r * c * 13) % MOSAIC_TONES.length);
-            ctx.fillStyle = MOSAIC_TONES[hash];
-            ctx.fillRect(rx + c * cell, ry + r * cell, cell + 0.5, cell + 0.5);
-          }
-        }
+      const patch = fxPatch(a.id);
+      if (patch) {
+        ctx.drawImage(patch.dataUrl, patch.x, patch.y, patch.width, patch.height);
+        break;
       }
+      ctx.save();
+      ctx.setLineDash([Math.max(4, 5 / zoom), Math.max(3, 4 / zoom)]);
+      ctx.lineWidth = Math.max(1, 1.5 / zoom);
+      ctx.strokeStyle = accentColor();
+      ctx.strokeRect(rx, ry, rw, rh);
       ctx.restore();
       break;
     }
@@ -263,7 +258,7 @@ function drawEmptyState(ctx: Ctx2D, size: Size) {
 /** Paints the whole stage: the image, its annotations, the draft and the marquee. */
 export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
   if (scene.includeImage) {
-    ctx.fillStyle = "#131314";
+    ctx.fillStyle = backgroundColor();
     ctx.fillRect(0, 0, size.width, size.height);
   }
 
@@ -294,7 +289,7 @@ export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
   // OCR lines sit under the annotations, as a quiet highlight.
   if (scene.ocrLines.length > 0) {
     ctx.globalAlpha = 0.16;
-    ctx.fillStyle = ACCENT;
+    ctx.fillStyle = accentColor();
     for (const line of scene.ocrLines) {
       ctx.fillRect(line.x, line.y, line.width, line.height);
     }
@@ -311,12 +306,12 @@ export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
   const region = scene.region;
   if (region) {
     ctx.lineWidth = 1.5 / scene.zoom;
-    ctx.strokeStyle = ACCENT;
+    ctx.strokeStyle = accentColor();
     ctx.setLineDash([6 / scene.zoom, 4 / scene.zoom]);
     ctx.strokeRect(region.x, region.y, region.width, region.height);
     ctx.setLineDash([]);
     ctx.globalAlpha = 0.12;
-    ctx.fillStyle = ACCENT;
+    ctx.fillStyle = accentColor();
     ctx.fillRect(region.x, region.y, region.width, region.height);
     ctx.globalAlpha = 1;
   }
@@ -331,7 +326,7 @@ export function paintScene(ctx: Ctx2D, size: Size, scene: Scene) {
     ctx.fillRect(crop.x + crop.width, crop.y, Math.max(0, item.width - (crop.x + crop.width)), crop.height);
 
     ctx.lineWidth = 1.8 / scene.zoom;
-    ctx.strokeStyle = ACCENT;
+    ctx.strokeStyle = accentColor();
     ctx.strokeRect(crop.x, crop.y, crop.width, crop.height);
 
     // Subtle rule-of-thirds guides inside the crop frame.

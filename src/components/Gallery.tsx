@@ -1,5 +1,6 @@
-import { Image, Scroll, Text, View, platform, signal } from "nsh";
+import { Image, Scroll, Text, View, platform, signal, token } from "nsh";
 import type { Accessor } from "nsh";
+import { EmptyState, ListItem, Tab, Tabs } from "nsh-omarchy";
 import type { GalleryItem, ImportedFolder, Source } from "../types";
 import {
   deleteGalleryItem,
@@ -29,12 +30,6 @@ const SOURCE_LABEL: Record<Source, string> = {
   sample: "示例",
 };
 
-const FILTER_TABS: { id: GalleryFilter; label: string }[] = [
-  { id: "all", label: "图片" },
-  { id: "capture", label: "截图" },
-  { id: "folders", label: "文件夹" },
-];
-
 /** A small pin toggle, shared by folder rows and picture rows. */
 function PinButton(props: { pinned: Accessor<boolean>; onPress: () => void }) {
   return (
@@ -42,7 +37,7 @@ function PinButton(props: { pinned: Accessor<boolean>; onPress: () => void }) {
       role="button"
       accessibilityLabel={props.pinned() ? "取消钉住" : "钉住，下次启动仍自动打开"}
       tooltip={
-        <Text style={{ fontSize: 11, color: "#E3E3E3" }}>
+        <Text style={{ fontSize: 11, color: token("foreground") }}>
           {props.pinned() ? "取消钉住" : "钉住，下次启动还在"}
         </Text>
       }
@@ -56,9 +51,7 @@ function PinButton(props: { pinned: Accessor<boolean>; onPress: () => void }) {
         backgroundColor: "transparent",
         cursor: "pointer",
       }}
-      hoverStyle={{
-        backgroundColor: "#2A2C2E",
-      }}
+      hoverStyle={{ backgroundColor: token("accent") }}
       activeStyle={{ opacity: 0.7 }}
     >
       <Text
@@ -66,7 +59,7 @@ function PinButton(props: { pinned: Accessor<boolean>; onPress: () => void }) {
           fontFamily: platform.os === "windows" ? "Segoe MDL2 Assets" : undefined,
           fontSize: 12,
           lineHeight: 12,
-          color: props.pinned() ? "#A8C7FA" : "#8E918F",
+          color: props.pinned() ? token("primary") : token("muted-foreground"),
         }}
       >
         {platform.os === "windows" ? "\uE840" : "📌"}
@@ -75,43 +68,17 @@ function PinButton(props: { pinned: Accessor<boolean>; onPress: () => void }) {
   );
 }
 
-function FilterTab(props: { id: GalleryFilter; label: string }) {
-  return (
-    <View
-      role="button"
-      onPress={() => {
-        galleryFilter.set(props.id);
-        if (props.id === "folders" && activeFolderPath() === null && folders().length > 0) {
-          selectFolder(folders()[0].path);
-          return;
-        }
-        // Keep stage synced with the selected tab so switching to 截图 doesn't linger on an unrelated photo.
-        const visible = filteredItems();
-        if (visible.length > 0 && !visible.some((entry) => entry.id === activeId())) {
-          selectItem(visible[0].id);
-        }
-      }}
-      style={{
-        flex: 1,
-        height: 26,
-        borderRadius: 999,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: galleryFilter() === props.id ? "#282A2C" : "transparent",
-        cursor: "pointer",
-      }}
-    >
-      <Text
-        style={{
-          fontSize: 11,
-          fontWeight: 600,
-          color: galleryFilter() === props.id ? "#E3E3E3" : "#8E918F",
-        }}
-      >
-        {props.label}
-      </Text>
-    </View>
-  );
+function changeFilter(next: GalleryFilter) {
+  galleryFilter.set(next);
+  if (next === "folders" && activeFolderPath() === null && folders().length > 0) {
+    selectFolder(folders()[0].path);
+    return;
+  }
+  // Keep stage synced with the selected tab so switching to 截图 doesn't linger on an unrelated photo.
+  const visible = filteredItems();
+  if (visible.length > 0 && !visible.some((entry) => entry.id === activeId())) {
+    selectItem(visible[0].id);
+  }
 }
 
 function FolderRow(props: { folder: Accessor<ImportedFolder> }) {
@@ -124,74 +91,39 @@ function FolderRow(props: { folder: Accessor<ImportedFolder> }) {
         if (!hovered()) hovered.set(true);
       }}
       onMouseLeave={() => hovered.set(false)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        paddingLeft: 8,
-        paddingRight: 6,
-        paddingTop: 6,
-        paddingBottom: 6,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: selected() ? "rgba(168,199,250,0.45)" : "transparent",
-        backgroundColor: selected() ? "rgba(168,199,250,0.16)" : "#161718",
-      }}
-      hoverStyle={{
-        backgroundColor: selected() ? "rgba(168,199,250,0.2)" : "#26282A",
-      }}
+      style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
     >
-      <View
-        role="button"
+      <ListItem
+        selected={selected()}
         onPress={() => selectFolder(props.folder().path)}
-        style={{
-          flex: 1,
-          flexDirection: "column",
-          gap: 1,
-          cursor: "pointer",
-        }}
+        style={{ flex: 1 }}
       >
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: 600,
-            color: selected() ? "#E3E3E3" : "#C4C7C5",
-            numberOfLines: 1,
-            textOverflow: "ellipsis",
-          }}
-        >
-          {props.folder().name}
-        </Text>
-        <Text style={{ fontSize: 10, color: selected() ? "#A8C7FA" : "#8E918F" }}>
-          {`${props.folder().count} 张 · ${props.folder().pinned ? "已钉住" : "本次有效"}`}
-        </Text>
-      </View>
-
+        <View style={{ flex: 1, flexDirection: "column", gap: 1 }}>
+          <Text
+            class="text-foreground"
+            style={{ fontSize: 12, fontWeight: 600, numberOfLines: 1, textOverflow: "ellipsis" }}
+          >
+            {props.folder().name}
+          </Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
+            {`${props.folder().count} 张 · ${props.folder().pinned ? "已钉住" : "本次有效"}`}
+          </Text>
+        </View>
+      </ListItem>
       <If when={showActions()}>
         <PinButton
           pinned={() => props.folder().pinned}
           onPress={() => void togglePinFolder(props.folder().path)}
         />
       </If>
-
       <If when={hovered()}>
-        <View
-          role="button"
-          accessibilityLabel="移除文件夹"
-          tooltip={<Text style={{ fontSize: 11, color: "#E3E3E3" }}>从列表移除</Text>}
+        <IconButton
+          icon="trash"
+          label="移除文件夹"
+          tone="danger"
+          size="sm"
           onPress={() => void removeFolder(props.folder().path)}
-          style={{
-            width: 22,
-            height: 22,
-            borderRadius: 11,
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-          }}
-          hoverStyle={{ backgroundColor: "rgba(242,139,130,0.16)" }}
-        >
-          <Text style={{ fontSize: 10.5, color: "#8E918F" }}>✕</Text>
-        </View>
+        />
       </If>
     </View>
   );
@@ -215,29 +147,12 @@ function Thumb(props: { item: Accessor<GalleryItem> }) {
         if (!hovered()) hovered.set(true);
       }}
       onMouseLeave={() => hovered.set(false)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        paddingLeft: 8,
-        paddingRight: 6,
-        paddingTop: 6,
-        paddingBottom: 6,
-        borderRadius: 10,
-        backgroundColor: selected() ? "rgba(168,199,250,0.14)" : "transparent",
-      }}
-      hoverStyle={{ backgroundColor: selected() ? "rgba(168,199,250,0.18)" : "#282A2C" }}
+      style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
     >
-      <View
-        role="button"
+      <ListItem
+        selected={selected()}
         onPress={() => selectItem(props.item().id)}
-        style={{
-          flex: 1,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 10,
-          cursor: "pointer",
-        }}
+        style={{ flex: 1 }}
       >
         <Image
           src={props.item().src}
@@ -245,62 +160,41 @@ function Thumb(props: { item: Accessor<GalleryItem> }) {
             width: 48,
             height: 36,
             borderRadius: 7,
-            backgroundColor: "#131314",
+            backgroundColor: token("background"),
             objectFit: "cover",
           }}
         />
         <View style={{ flex: 1, flexDirection: "column", gap: 2 }}>
           <Text
-            style={{
-              fontSize: 12.5,
-              fontWeight: 600,
-              color: selected() ? "#E3E3E3" : "#C4C7C5",
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
-            }}
+            class="text-foreground"
+            style={{ fontSize: 12.5, fontWeight: 600, numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {props.item().name}
           </Text>
           <Text
-            style={{
-              fontSize: 10.5,
-              color: "#8E918F",
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
-            }}
+            class="text-muted-foreground"
+            style={{ fontSize: 10.5, numberOfLines: 1, textOverflow: "ellipsis" }}
           >
             {`${props.item().width}×${props.item().height} · ${sourceBadgeFor(props.item())}${
               props.item().annotations.length > 0 ? ` · ${props.item().annotations.length} 标` : ""
             }`}
           </Text>
         </View>
-      </View>
-
+      </ListItem>
       <If when={canPin() && (hovered() || props.item().pinned === true)}>
         <PinButton
           pinned={() => props.item().pinned === true}
           onPress={() => void togglePinImage(props.item().id)}
         />
       </If>
-
       <If when={hovered()}>
-        <View
-          role="button"
-          accessibilityLabel="移除图片"
-          tooltip={<Text style={{ fontSize: 11, color: "#E3E3E3" }}>从图库移除</Text>}
+        <IconButton
+          icon="trash"
+          label="移除图片"
+          tone="danger"
+          size="sm"
           onPress={() => void deleteGalleryItem(props.item().id)}
-          style={{
-            width: 22,
-            height: 22,
-            borderRadius: 11,
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-          }}
-          hoverStyle={{ backgroundColor: "rgba(242,139,130,0.16)" }}
-        >
-          <Text style={{ fontSize: 10.5, color: "#8E918F" }}>✕</Text>
-        </View>
+        />
       </If>
     </View>
   );
@@ -310,13 +204,8 @@ export function Gallery() {
   return (
     <If when={!galleryCollapsed()}>
       <View
-        style={{
-          width: 248,
-          flexDirection: "column",
-          borderRightWidth: 1,
-          borderRightColor: "rgba(255,255,255,0.08)",
-          backgroundColor: "#1A1B1D",
-        }}
+        class="bg-surface border-r border-border"
+        style={{ width: 248, flexDirection: "column" }}
       >
         {/* Compact header with icon actions */}
         <View
@@ -330,7 +219,7 @@ export function Gallery() {
             gap: 4,
           }}
         >
-          <Text style={{ fontSize: 12, fontWeight: 700, color: "#C4C7C5", flex: 1 }}>图库</Text>
+          <Text class="text-foreground" style={{ fontSize: 12, fontWeight: 700, flex: 1 }}>图库</Text>
           <IconButton
             icon="imagePlus"
             label="打开图片"
@@ -347,18 +236,16 @@ export function Gallery() {
 
         {/* Segmented 3-way filter: 图片 / 截图 / 文件夹 */}
         <View style={{ paddingLeft: 10, paddingRight: 10, paddingBottom: 8 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              padding: 3,
-              borderRadius: 999,
-              backgroundColor: "#131314",
-            }}
+          <Tabs
+            value={galleryFilter()}
+            variant="segmented"
+            size="small"
+            onChange={({ value }) => changeFilter(value as GalleryFilter)}
           >
-            <Each of={FILTER_TABS} key={(tab) => tab.id}>
-              {(tab) => <FilterTab id={tab().id} label={tab().label} />}
-            </Each>
-          </View>
+            <Tab value="all" label="图片" />
+            <Tab value="capture" label="截图" />
+            <Tab value="folders" label="文件夹" />
+          </Tabs>
         </View>
 
         {/* Selectable folders list inside 文件夹 tab */}
@@ -371,7 +258,7 @@ export function Gallery() {
               paddingRight: 10,
               paddingBottom: 10,
               borderBottomWidth: 1,
-              borderBottomColor: "rgba(255,255,255,0.06)",
+              borderBottomColor: token("border"),
               marginBottom: 8,
             }}
           >
@@ -384,7 +271,7 @@ export function Gallery() {
                 paddingBottom: 2,
               }}
             >
-              <Text style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: "#7C8085" }}>
+              <Text style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color: token("muted-foreground") }}>
                 文件夹列表
               </Text>
               <View style={{ flex: 1 }} />
@@ -449,7 +336,7 @@ export function Gallery() {
               fontSize: 10.5,
               fontWeight: 700,
               letterSpacing: 0.6,
-              color: "#7C8085",
+              color: token("muted-foreground"),
               numberOfLines: 1,
               textOverflow: "ellipsis",
               flex: 1,
@@ -464,7 +351,7 @@ export function Gallery() {
               return filter === "capture" ? "截图历史" : "图片";
             })()}
           </Text>
-          <Text style={{ fontSize: 10.5, color: "#7C8085" }}>{`${filteredItems().length} 张`}</Text>
+          <Text style={{ fontSize: 10.5, color: token("muted-foreground") }}>{`${filteredItems().length} 张`}</Text>
         </View>
 
         {/* Thumbnails */}

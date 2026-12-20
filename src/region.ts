@@ -1,6 +1,7 @@
 import { OffscreenCanvas } from "nsh";
 import { Screen } from "nshsnap-native";
 import { drawAnnotation } from "./draw";
+import { mosaicRegions } from "./fx";
 import type { Annotation, CaptureSession, Rect } from "./types";
 
 /** A shot cut out of the capture: the finished pixels, at the selection's size. */
@@ -42,7 +43,7 @@ function base64(bytes: Uint8Array): string {
  * Rust blends it over the capture's pixels, so the whole screen never has to be
  * drawn here.
  */
-async function annotationsPng(
+export async function annotationsPng(
   annotations: Annotation[],
   area: Rect,
 ): Promise<string> {
@@ -67,8 +68,11 @@ export async function cropCapture(
   annotations: Annotation[] = [],
 ): Promise<CroppedCapture> {
   const area = clampRect(rect, session.width, session.height);
-  const overlay =
-    annotations.length > 0 ? await annotationsPng(annotations, area) : "";
+  // Mosaics/blur are real pixel work done in Rust on the capture frame; the
+  // vector overlay PNG carries only the other marks.
+  const mosaics = mosaicRegions(annotations);
+  const vectors = annotations.filter((annotation) => annotation.tool !== "mosaic");
+  const overlay = vectors.length > 0 ? await annotationsPng(vectors, area) : "";
   const raw = await Screen.crop(
     JSON.stringify({
       x: area.x,
@@ -76,6 +80,7 @@ export async function cropCapture(
       width: area.width,
       height: area.height,
       overlay,
+      mosaics,
     }),
   );
   const parsed = JSON.parse(raw) as

@@ -1,7 +1,8 @@
-import { Canvas, Image, Text, View, effect } from "nsh";
+import { Canvas, Image, Text, View, effect, token } from "nsh";
 import { Input } from "nsh/base";
 import type { MouseEvent, WheelEvent } from "nsh/types";
 import { centreOf, paintScene, toImage, toView } from "../draw";
+import { clearFxPatches, fxItemSignature, releaseFxImage, requestImageFx } from "../fx";
 import type { Pt } from "../types";
 import { runOcr } from "../io";
 import {
@@ -77,6 +78,22 @@ export function commitInlineText() {
 }
 
 export function Stage() {
+  let lastFxSignature: string | null = null;
+  effect(() => {
+    const item = activeItem();
+    const signature = item ? fxItemSignature(item) : null;
+    if (signature !== lastFxSignature) {
+      lastFxSignature = signature;
+      clearFxPatches();
+      releaseFxImage();
+    }
+    if (item) {
+      for (const annotation of item.annotations) {
+        if (annotation.tool === "mosaic") requestImageFx(item, annotation);
+      }
+    }
+  });
+
   effect(() => {
     const item = activeItem();
     const size = stageSize();
@@ -177,6 +194,7 @@ export function Stage() {
     if (inlineText()) commitInlineText();
 
     const singlePoint = currentTool === "step";
+    const preset = presetFor(currentTool);
     draft.set({
       id: nextId("draft"),
       tool: currentTool,
@@ -184,7 +202,7 @@ export function Stage() {
       width: strokeWidth(),
       points: singlePoint ? [point] : [point, point],
       step: currentTool === "step" ? stepCounter() : undefined,
-      preset: presetFor(currentTool),
+      preset,
     });
     drag = { kind: "draw" };
   };
@@ -263,6 +281,7 @@ export function Stage() {
       if (current) {
         commitAnnotations([...item.annotations, current]);
         if (current.tool === "step") stepCounter.set(stepCounter() + 1);
+        if (current.tool === "mosaic") requestImageFx(item, current);
       }
       return;
     }
@@ -299,7 +318,8 @@ export function Stage() {
   return (
     <View
       testID="annotate-stage"
-      style={{ flex: 1, position: "relative", backgroundColor: "#131314", overflow: "hidden" }}
+      class="flex-1 relative bg-background"
+      style={{ flex: 1, position: "relative", overflow: "hidden" }}
       onLayout={(event) =>
         stageSize.set({ width: event.bounds.size.width, height: event.bounds.size.height })
       }
@@ -400,8 +420,8 @@ export function Stage() {
                   height: 28,
                   fontSize: 13,
                   color: color(),
-                  placeholderColor: "#7C8085",
-                  backgroundColor: "#131314",
+                  placeholderColor: token("muted-foreground"),
+                  backgroundColor: token("background"),
                   borderRadius: 6,
                   paddingLeft: 8,
                   paddingRight: 8,

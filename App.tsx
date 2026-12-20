@@ -1,12 +1,13 @@
-import { effect, keymap, mount, Text, View } from "nsh";
+import { effect, keymap, mount, View } from "nsh";
 import { Application, Tray, Window, isAvailable as desktopAvailable } from "nsh/desktop";
+import { Omarchy, Toaster } from "nsh-omarchy";
 import trayIcon from "./assets/tray.svg";
 import { CaptureOverlay } from "./src/components/CaptureOverlay";
 import { ScrollShotOverlay } from "./src/components/ScrollShotOverlay";
 import { Gallery } from "./src/components/Gallery";
 import { Stage, commitInlineText } from "./src/components/Stage";
 import { AnnotateDock, CropDock, ViewerDock } from "./src/components/Toolbar";
-import { SettingsPopover, TopBar } from "./src/components/TopBar";
+import { TopBar } from "./src/components/TopBar";
 import {
   applyCrop,
   cancelCapture,
@@ -32,12 +33,12 @@ import {
   launchAtLogin,
   notify,
   ocrMode,
+  omarchyTheme,
   redo,
   scrollShotSession,
   scrollShotStatus,
   settingsOpen,
   step,
-  toast,
   tool,
   trayMessage,
   undo,
@@ -54,6 +55,17 @@ import {
 import { checkUpdate, updateState } from "./src/update";
 
 let backgroundServiceStarted = false;
+let omarchyStarted = false;
+
+/** Follows the Omarchy system theme and mirrors it into a reactive signal. */
+function startOmarchyTheme() {
+  if (omarchyStarted) return;
+  omarchyStarted = true;
+  Omarchy.followSystem();
+  const current = Omarchy.current();
+  if (current) omarchyTheme.set({ name: current.name, mode: current.mode });
+  Omarchy.onChange((theme) => omarchyTheme.set({ name: theme.name, mode: theme.mode }));
+}
 
 /**
  * Says what a tray menu action did, in the tooltip (the main window is usually
@@ -192,63 +204,6 @@ function setupBackgroundService() {
   });
 }
 
-function Toast() {
-  return (
-    <If when={toast()}>
-      {(value) => (
-        <View
-          style={{
-            position: "absolute",
-            left: 16,
-            right: 16,
-            top: 16,
-            alignItems: "center",
-            pointerEvents: "none",
-          }}
-        >
-          <View
-            style={{
-              paddingLeft: 14,
-              paddingRight: 14,
-              paddingTop: 7,
-              paddingBottom: 7,
-              borderRadius: 999,
-              borderWidth: 1,
-              backgroundColor:
-                value().tone === "error"
-                  ? "#2C1E1E"
-                  : value().tone === "success"
-                    ? "#1E2620"
-                    : "#282A2C",
-              borderColor:
-                value().tone === "error"
-                  ? "rgba(242,139,130,0.35)"
-                  : value().tone === "success"
-                    ? "rgba(129,201,149,0.3)"
-                    : "rgba(255,255,255,0.12)",
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color:
-                  value().tone === "error"
-                    ? "#F28B82"
-                    : value().tone === "success"
-                      ? "#C4EED0"
-                      : "#E3E3E3",
-              }}
-            >
-              {value().text}
-            </Text>
-          </View>
-        </View>
-      )}
-    </If>
-  );
-}
-
 function App() {
   void restorePinned();
   void registerCaptureShortcut();
@@ -340,7 +295,10 @@ function App() {
   );
 
   return (
-    <View style={{ flex: 1, flexDirection: "column", backgroundColor: "#131314", position: "relative" }}>
+    <View
+      class="flex-1 bg-background text-foreground"
+      style={{ flex: 1, flexDirection: "column", position: "relative" }}
+    >
       <TopBar />
       <View style={{ flex: 1, flexDirection: "row" }}>
         <Gallery />
@@ -355,15 +313,15 @@ function App() {
           <If when={!cropMode() && view() === "viewer"}>
             <ViewerDock />
           </If>
-          <Toast />
         </View>
       </View>
-      <SettingsPopover />
+      <Toaster />
     </View>
   );
 }
 
 function Root() {
+  startOmarchyTheme();
   if (!backgroundServiceStarted) {
     backgroundServiceStarted = true;
     setupBackgroundService();

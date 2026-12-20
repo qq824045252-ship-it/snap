@@ -4,9 +4,10 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import process from "process";
 import type { CanvasProps } from "nsh";
-import { ClipboardImage, Folder, Ocr, Screen, Shell } from "nshsnap-native";
+import { ClipboardImage, Folder, ImageFx, Ocr, Screen, Shell } from "nshsnap-native";
 import { paintScene } from "./draw";
-import { cropCapture } from "./region";
+import { clearFxPatches, itemDataUrl, mosaicRegions } from "./fx";
+import { annotationsPng, cropCapture } from "./region";
 import type { Annotation, DetectedWindow, GalleryItem, ImportedImage, OcrLine, Rect } from "./types";
 import {
   activeFolderPath,
@@ -20,6 +21,7 @@ import {
   galleryFilter,
   imageDefault,
   items,
+  lastMessage,
   markOpenedDirectly,
   notify,
   ocrMode,
@@ -202,6 +204,39 @@ export async function recognizeImageRegion(
 
 /** The composited image with its annotations and rotation applied, as PNG bytes. */
 async function renderComposed(item: GalleryItem): Promise<Uint8Array> {
+  // Real mosaic/blur marks (and rotation, and the vector overlay) are composed
+  // in Rust so preview and export share the same pixel operations.
+  const mosaics = mosaicRegions(item.annotations);
+  if (mosaics.length > 0) {
+    const vectors = item.annotations.filter((annotation) => annotation.tool !== "mosaic");
+    const overlay =
+      vectors.length > 0
+        ? await annotationsPng(vectors, { x: 0, y: 0, width: item.width, height: item.height })
+        : "";
+    const filePath = item.filePath && !item.cropped ? item.filePath : undefined;
+    const dataUrl = filePath ? undefined : ((await itemDataUrl(item)) ?? undefined);
+    const raw = await ImageFx.compose(
+      JSON.stringify({
+        itemId: item.id,
+        filePath,
+        dataUrl,
+        overlay,
+        rotation: item.rotation,
+        mosaics,
+      }),
+    );
+    const parsed = JSON.parse(raw) as
+      | { ok: true; dataUrl: string }
+      | { ok: false; error: string };
+    if (!parsed.ok) throw new Error(parsed.error);
+    const payload = parsed.dataUrl.split("base64,")[1] ?? "";
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  }
   const swapped = item.rotation % 180 !== 0;
   const outWidth = swapped ? item.height : item.width;
   const outHeight = swapped ? item.width : item.height;
@@ -730,6 +765,7 @@ export async function captureScreen() {
       notify(`截屏失败：${result.error}`, "error");
       return;
     }
+    clearFxPatches();
     captureSession.set({
       id: result.id,
       width: result.width,
@@ -749,6 +785,7 @@ export function cancelCapture() {
   // The frame is the overlay's only while it is up: free it here, not when the
   // next capture happens to replace it.
   void Screen.release();
+  clearFxPatches();
   // Esc in the hidden-in-the-tray state cancels the shot without pulling the
   // main window over whatever the user is doing.
   if (mainWasVisibleBeforeCapture) showMainWindow();
@@ -789,7 +826,9 @@ export async function registerCaptureShortcut(): Promise<string> {
     }
   }
   if (!captureShortcutRegistered) {
-    notify("全局截图快捷键被其他程序占用（Alt+A / Ctrl+Shift+X）", "error");
+    // Keep this in the status pill only: an error toast would stay until
+    // dismissed and, with nsh-omarchy's Toaster, would swallow Escape.
+    lastMessage.set("全局截图快捷键被其他程序占用（Alt+A / Ctrl+Shift+X）");
   }
   return captureShortcutRegistered;
 }
@@ -865,6 +904,7 @@ export async function finishCapture(
   } finally {
     // The screen's pixels are gone the moment the shot leaves the overlay.
     void Screen.release();
+    clearFxPatches();
   }
 }
 

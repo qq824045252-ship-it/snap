@@ -18,7 +18,10 @@
 use crate::json_escape;
 use nsh_core::prelude::*;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+#[cfg(windows)]
+use base64::engine::general_purpose::STANDARD as BASE64;
+#[cfg(windows)]
+use base64::Engine as _;
 
 /// Clipboard image writing through the formats Windows apps paste from.
 #[module]
@@ -45,6 +48,7 @@ impl ClipboardImage {
 }
 
 /// The base64 payload of a `data:` URL, or the bare base64 when there is none.
+#[cfg(windows)]
 fn base64_payload(png_data_url: &str) -> Result<Vec<u8>, String> {
     let payload = png_data_url
         .split_once("base64,")
@@ -285,17 +289,96 @@ fn has_image_inner() -> bool {
     platform::has_image()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn write_png_bytes_linux(png: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let (program, args): (&str, &[&str]) = if on_wayland {
+        ("wl-copy", &["--type", "image/png"])
+    } else {
+        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"])
+    };
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        // wl-copy / xclip fork a background owner that inherits the pipes; a
+        // piped stderr would keep `wait` blocked until the clipboard is taken.
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法启动 {program}（请确认已安装 wl-clipboard / xclip）：{e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(png)
+            .map_err(|e| format!("写入 {program} 剪贴板数据失败：{e}"))?;
+        // Close stdin explicitly so wl-copy finishes reading and forks cleanly.
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 {program} 退出失败：{e}"))?;
+    if !status.success() {
+        return Err(format!("{program} 退出异常：{status}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_inner(png_data_url: &str) -> Result<(), String> {
+    use base64::Engine as _;
+    let payload = png_data_url
+        .split_once("base64,")
+        .map(|(_, r)| r)
+        .unwrap_or(png_data_url)
+        .trim();
+    let bytes = crate::BASE64
+        .decode(payload)
+        .map_err(|e| format!("PNG Base64 解码失败：{e}"))?;
+    write_png_bytes_linux(&bytes)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn write_rgb(_image: &image::RgbImage, png: &[u8]) -> Result<(), String> {
+    write_png_bytes_linux(png)
+}
+
+#[cfg(target_os = "linux")]
+fn has_image_inner() -> bool {
+    use std::process::Command;
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        Command::new("wl-paste")
+            .arg("--list-types")
+            .output()
+            .map(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("image/")
+            })
+            .unwrap_or(false)
+    } else {
+        Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
+            .output()
+            .map(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("image/")
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn write_inner(_png_data_url: &str) -> Result<(), String> {
-    Err("剪贴板图像写入只实现了 Windows".to_owned())
+    Err("剪贴板图像写入只实现了 Windows / Linux".to_owned())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn write_rgb(_image: &image::RgbImage, _png: &[u8]) -> Result<(), String> {
-    Err("剪贴板图像写入只实现了 Windows".to_owned())
+    Err("剪贴板图像写入只实现了 Windows / Linux".to_owned())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn has_image_inner() -> bool {
     false
 }

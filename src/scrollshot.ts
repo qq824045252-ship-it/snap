@@ -1,3 +1,4 @@
+import { platform } from "nsh";
 import { Screen, ScrollShot } from "nshsnap-native";
 import { clampRect, copyPngToClipboard, finishScrollCapture, savePngDataUrl } from "./io";
 import {
@@ -98,7 +99,11 @@ export async function runScrollShot(
 
   setScrollShotActions(stopAndFinish, stopAndCancel);
   scrollShotActive.set(true);
-  scrollShotStatus.set("长截图：请滚动内容 · 点「完成」结束");
+  scrollShotStatus.set(
+    platform.os === "linux"
+      ? "长截图：请手动滚动目标窗口 · 点「完成」结束"
+      : "长截图：请滚动内容 · 点「完成」结束",
+  );
   void ScrollShot.note(`enter ${area.x},${area.y} ${area.width}x${area.height} panel=${barX},${barY} ${panelWidth}x${panelHeight}`);
 
   // Close the frozen screenshot overlay completely before grabbing live desktop frames.

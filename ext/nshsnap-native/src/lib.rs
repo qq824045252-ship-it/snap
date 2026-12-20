@@ -6,6 +6,7 @@
 
 mod clipboard_image;
 mod capture;
+mod image_fx;
 mod scroll_shot;
 mod shell;
 
@@ -41,7 +42,8 @@ fn native(registry: &mut Registry) {
         .module::<Folder>()
         .module::<ClipboardImage>()
         .module::<Shell>()
-        .module::<ScrollShot>();
+        .module::<ScrollShot>()
+        .module::<image_fx::ImageFx>();
 }
 
 /// The native components this crate adds: the capture overlay's backdrop.
@@ -61,6 +63,7 @@ fn components(components: &nsh_platform_windows::Components) {
 #[cfg(target_os = "linux")]
 #[nsh_core::element::native_components(linux)]
 fn components(components: &nsh_platform_linux::Components) {
+    nsh_core::image::budget().set_limit(64 * 1024 * 1024);
     backdrop_linux::register(components);
 }
 
@@ -535,9 +538,23 @@ fn crop_inner(args: &str) -> Result<String, String> {
         .get("overlay")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
+    let mosaics = image_fx::parse_regions(request.get("mosaics"));
 
     let frame = capture::latest().ok_or_else(|| "没有正在处理的截图".to_owned())?;
+    let cx = x.clamp(0, frame.width.saturating_sub(1) as i32);
+    let cy = y.clamp(0, frame.height.saturating_sub(1) as i32);
     let mut cropped = capture::crop(&frame, x, y, width, height);
+    if !mosaics.is_empty() {
+        let shifted: Vec<image_fx::FxRegion> = mosaics
+            .into_iter()
+            .map(|region| image_fx::FxRegion {
+                x: region.x - cx,
+                y: region.y - cy,
+                ..region
+            })
+            .collect();
+        image_fx::apply_regions(&mut cropped, &shifted);
+    }
     capture::blend_overlay(&mut cropped, overlay)?;
     let (width, height) = cropped.dimensions();
     let data_url = png_data_url(&DynamicImage::ImageRgba8(cropped))?;

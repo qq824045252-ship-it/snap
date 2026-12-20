@@ -38,8 +38,8 @@ export const TOOL_PRESETS: Partial<Record<Tool, PresetOption[]>> = {
     { id: "block", label: "色块", icon: "highlightBlock" },
   ],
   mosaic: [
-    { id: "pixel", label: "像素马赛克", icon: "mosaicPixel" },
-    { id: "blur", label: "柔光遮挡", icon: "mosaicBlur" },
+    { id: "pixel", label: "马赛克", icon: "mosaicPixel" },
+    { id: "blur", label: "高斯模糊", icon: "mosaicBlur" },
   ],
   text: [
     { id: "small", label: "小字", icon: "textSmall" },

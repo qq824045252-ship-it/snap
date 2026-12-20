@@ -6,6 +6,7 @@ import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
 import { SCROLL_PANEL_MAX_HEIGHT, SCROLL_PANEL_MIN_HEIGHT, SCROLL_PANEL_WIDTH, runScrollShot } from "../scrollshot";
 import { drawAnnotation, textSizeFor } from "../draw";
+import { clearFxPatches, requestCaptureFx } from "../fx";
 import {
   color,
   nextId,
@@ -20,7 +21,7 @@ import {
 } from "../state";
 import type { Annotation, CaptureSession, DetectedWindow, Pt, Rect } from "../types";
 import { CaptureToolbar } from "./CaptureToolbar";
-import { Chip } from "./Chip";
+import { Button } from "nsh-omarchy";
 
 type Ctx2D = Parameters<CanvasProps["draw"]>[0];
 
@@ -365,6 +366,20 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   const canUndo = signal(false);
   const canRedo = signal(false);
 
+  // Request mosaic/blur patches for marks already on the shot (and re-request
+  // after undo/redo); clear cached patches when a new capture starts.
+  let lastFxSessionId: number | null = null;
+  effect(() => {
+    const session = props.session();
+    if (session.id !== lastFxSessionId) {
+      lastFxSessionId = session.id;
+      clearFxPatches();
+    }
+    for (const annotation of annotations()) {
+      if (annotation.tool === "mosaic") requestCaptureFx(session, annotation);
+    }
+  });
+
   let drag: Drag | null = null;
   let dragStartView: { x: number; y: number } | null = null;
   let movedEnough = false;
@@ -402,11 +417,13 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
 
   const clearAnnotations = () => {
     if (annotations().length === 0) return;
+    clearFxPatches();
     commit([]);
     status.set("已清空标注");
   };
 
   const selectRegion = (rect: Rect) => {
+    clearFxPatches();
     selection.set(rect);
     annotations.set([]);
     draft.set(null);
@@ -541,6 +558,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
   };
 
   const reselect = () => {
+    clearFxPatches();
     selection.set(null);
     annotations.set([]);
     draft.set(null);
@@ -621,6 +639,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
       const currentTool = tool();
       const singlePoint = currentTool === "step" || currentTool === "text";
       const start = clampToRect(pt, current);
+      const preset = presetFor(currentTool);
       draft.set({
         id: nextId("draft"),
         tool: currentTool,
@@ -629,7 +648,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         points: singlePoint ? [start] : [start, start],
         text: currentTool === "text" ? textDraft() : undefined,
         step: currentTool === "step" ? stepCounter() : undefined,
-        preset: presetFor(currentTool),
+        preset,
       });
       drag = { kind: "draw" };
       return;
@@ -740,6 +759,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     if (!meaningful) return;
     commit([...annotations(), current]);
     if (current.tool === "step") stepCounter.set(stepCounter() + 1);
+    if (current.tool === "mosaic") requestCaptureFx(props.session(), current);
   };
 
   // A right click does nothing on purpose: it used to cancel the capture, and
@@ -859,9 +879,9 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
               ? (scrollShotStatus() ?? "长截图：滚动内容 · 按 Esc 结束")
               : "拖动选区或单击窗口 · 工具条跟随选区 · 拖动标注 · Enter 复制 · Esc 取消"}
           </Text>
-          <Chip
+          <Button
             label="全屏"
-            tone="solid"
+            size="small"
             onPress={() =>
               selectRegion({
                 x: 0,
@@ -871,7 +891,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
               })
             }
           />
-          <Chip label="取消" tone="danger" onPress={cancelCapture} />
+          <Button label="取消" variant="danger" size="small" onPress={cancelCapture} />
         </View>
       </View>
 

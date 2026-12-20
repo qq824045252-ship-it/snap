@@ -784,6 +784,13 @@ impl ScrollShot {
         }
     }
 
+    /// Whether scrolling is injected or left to the user. Linux/Wayland has no
+    /// portable synthetic wheel input, so the overlay asks the user to scroll by
+    /// hand and keeps sampling frames (`step`).
+    pub async fn scroll() -> String {
+        "{\"ok\":true,\"state\":\"manual\"}".to_owned()
+    }
+
     /// Captures the region as it is now and stitches any newly scrolled rows.
     pub async fn step() -> String {
         match step_inner() {

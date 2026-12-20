@@ -112,6 +112,11 @@ test("crop mode activates the crop dock cleanly", async () => {
   // Nothing is framed yet, so 应用裁剪 must do nothing and keep the crop dock up.
   await app.press("应用裁剪");
   expect(app.texts()).toContain("在图片上拖动框选裁剪区域");
+  // nsh-omarchy's Toaster hears the first Escape while the "已打开 1 张图片"
+  // toast is still showing (it dismisses the newest toast); the second one
+  // reaches the app's keymap and cancels crop mode.
+  await app.keyboard.press("escape");
+  await app.wait(250);
   await app.keyboard.press("escape");
   expect(app.texts()).not.toContain("在图片上拖动框选裁剪区域");
 });

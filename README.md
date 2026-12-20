@@ -94,12 +94,14 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 | `src/io.ts` | 打开图片、截屏、本地 OCR、导出 PNG / txt、写图到剪贴板 |
 | `src/clipboard.ts` | 托盘的剪贴板文字历史（轮询、去重、上限 10 条、持久化到 `Storage`） |
 | `src/update.ts` | 应用内更新：`nsh/updater` 的检查、下载、重启安装 / 退出时安装状态与动作 |
+| `src/fx.ts` | 马赛克 / 高斯模糊贴片缓存：`ImageFx.captureRegionFx/imageRegionFx` 按标注 id 缓存 PNG 贴片，`compose` 走 Rust 合成 |
 | `src/capture.ts` | 截图覆层用到的合成与动作：裁选区 + 画标注、选区 OCR、复制、保存 |
 | `src/scrollshot.ts` | 长截图（滚动截图）的取帧循环：藏覆层、滚一次、等画面停住、拼一帧、结束时入库 |
 | `src/components/` | `TopBar`、`Gallery`、`Stage`、`Toolbar`、`CaptureOverlay`、`CaptureToolbar`、`icons`、`Chip` |
 | `ext/nshsnap-native/` | Rust 扩展（nshm）：`Ocr.recognize`、`Screen.capture`、`Folder.*` 与 `ClipboardImage.write`，通过 nsh.json 的 `dependencies` 挂在 App 上 |
 | `ext/nshsnap-native/src/clipboard_image.rs` | 剪贴板多格式写图（`CF_DIBV5` / `CF_DIB` / `PNG`），见下面「剪贴板」一节 |
 | `ext/nshsnap-native/src/scroll_shot.rs` | 长截图的原生一半：`ScrollShot.begin/scroll/stable/step/finish`、滚轮注入与逐帧拼接（行签名对齐） |
+| `ext/nshsnap-native/src/image_fx.rs` | 真实像素打码与合成：像素块均值马赛克、3-pass 盒式模糊、`ImageFx.captureRegionFx/imageRegionFx/compose/releaseImage` |
 | `ext/nshsnap-native/models/` | PP-OCRv6 Small 的两个 `.onnx`（det 9.88 MB、rec 21.2 MB）与 `ppocrv6_dict.txt`，`include_bytes!` / `include_str!` 编进二进制；来源、校验值与许可见 [`models/NOTICE.md`](ext/nshsnap-native/models/NOTICE.md) |
 
 ## 功能
@@ -110,7 +112,12 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
   只有 `LINEAR`，2560 宽的截图缩到 45% 会糊字。导出仍走 Canvas 按原像素重绘。
 - 标注：箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字，六种颜色，线宽可调，撤销 / 重做 / 清空。
   每种工具都有常用预设：箭头 直线 / 箭头 / 双向箭头 / 虚线 / 虚线箭头，矩形 空心 / 实心 / 虚线，
-  椭圆 空心 / 实心，画笔 实色 / 半透明，高亮 笔刷 / 色块，文字 小 / 中 / 大字号。
+  椭圆 空心 / 实心，画笔 实色 / 半透明，高亮 笔刷 / 色块，马赛克 / 高斯模糊，文字 小 / 中 / 大字号。
+  马赛克与模糊是真实打码：Rust 的 `ImageFx` 按标注区域计算像素马赛克 / 盒式高斯模糊贴片（主窗口按 itemId 缓存解码图，截屏直读帧槽），
+  Canvas 直接贴回；导出时 `ImageFx.compose` 在 Rust 里打码 + 叠矢量层 + 旋转，预览与导出同一套像素运算。
+- 主题：接入 `nsh-omarchy` 0.5.0，`nsh.json` 指定 `themes/omarchy.json`；`Omarchy.followSystem()` + `onChange`
+  跟随系统主题，顶栏 / 设置弹窗 / 更新面板 / 图库 / Toast 用 nsh-omarchy 组件与 token（`bg-background` / `bg-surface` /
+  `border-border` 等），画布与截屏覆层保留自绘并用 `token()` 取主题色。
   预设存在每条标注的 `preset` 上，截图覆层和主窗口标注器共用同一套。
   标注按图片像素坐标存，缩放旋转不改数据，导出时按原图分辨率重绘。
 - 纯本地 OCR：`oar-ocr` + PP-OCRv6 Small（ONNX Runtime，静态链进 exe），模型和字表都编进二进制；
@@ -201,6 +208,13 @@ nsh run --target windows     # 或直接 nsh run（本机默认后端）
 两条路是分开的：**图片**进出剪贴板走下面的多格式写图，**文字**走 nsh 自带的 `Clipboard.readText`
 与 `Clipboard.writeText`（托盘「剪贴板 ▸」的历史列表，见 `src/clipboard.ts`）。历史只动文字，
 不读也不写剪贴板里的图片。
+
+Linux 上图片剪贴板走 `wl-copy --type image/png`（Wayland）或 `xclip -selection clipboard -t image/png -i`（X11），
+`ClipboardImage.hasImage` 用 `wl-paste --list-types` / `xclip -t TARGETS -o` 判断；
+后台剪贴板属主会继承管道，所以写入时子进程的 stderr/stdout 都接 `/dev/null`，只用 `wait()` 收退出码。
+默认看图应用（`Shell`）在 Linux 写 `~/.local/share/applications/dev.nshsnap.desktop` 并调 `xdg-mime default`，
+`xdg-mime query default` 读回哪些 MIME 已指向 nshsnap；长截图在 Linux/Wayland 不注入伪造滚轮，
+面板提示“请手动滚动目标窗口”，靠现有 `Stitcher` 对齐与去重。
 
 #### 图片：为什么不是 `Clipboard.writeImage`
 
@@ -352,7 +366,6 @@ cd ext/nshsnap-native && cargo test --offline --lib
   `recognizeImageRegion`，保存与 `保存 PNG` 共用 `savePngDataUrl`。
 - 主窗口「标注」页的切换、文字标注输入框还没在真实窗口里完整走过一遍。
 - `nsh run --target web` 在本机不可用：wasm 目标需要 clang，本机没装。
-- 马赛克 / 高斯模糊没有实现：Canvas 读不到像素（无 `getImageData`），要做需在 Rust 侧补。
 - 真实双击取决于用户把 nshsnap 设为图片的默认程序（Windows 不允许程序静默修改）：注册和「设为默认看图」
   入口已就绪；系统「打开方式」/「默认应用」页里点「始终使用」这一步没能在前台会话里点过。
 

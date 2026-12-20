@@ -1,8 +1,8 @@
-import { Image, Text, View } from "nsh";
+import { Image, Text, View, platform } from "nsh";
 import type { Accessor } from "nsh";
 import { requestScrollShotCancel, requestScrollShotStop } from "../state";
 import type { ScrollShotSession } from "../state";
-import { Chip } from "./Chip";
+import { Button } from "nsh-omarchy";
 
 /**
  * WeChat-style vertical live preview panel parked strictly outside the scroll
@@ -75,7 +75,7 @@ export function ScrollShotOverlay(props: { session: Accessor<ScrollShotSession> 
             if (s.notice) return s.notice.text;
             if (s.warning) return s.warning;
             if (s.limitReached) return `已达上限 · ${s.height}px`;
-            if (s.segments === 0) return "长截图预览 · 请滚动";
+            if (s.segments === 0) return platform.os === "linux" ? "长截图预览 · 请手动滚动目标窗口" : "长截图预览 · 请滚动";
             return `已拼 ${s.segments} 段 · ${s.height}px`;
           })()}
         </Text>
@@ -131,8 +131,8 @@ export function ScrollShotOverlay(props: { session: Accessor<ScrollShotSession> 
           {`${props.session().area.width}×${props.session().height}`}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Chip label="取消" tone="danger" onPress={requestScrollShotCancel} />
-          <Chip label="完成" tone="primary" onPress={requestScrollShotStop} />
+          <Button label="取消" variant="danger" size="small" onPress={requestScrollShotCancel} />
+          <Button label="完成" variant="primary" size="small" onPress={requestScrollShotStop} />
         </View>
       </View>
     </View>

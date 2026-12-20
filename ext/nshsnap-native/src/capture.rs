@@ -110,6 +110,7 @@ pub(crate) fn blend_overlay(crop: &mut RgbaImage, overlay_base64: &str) -> Resul
 }
 
 /// The capture as premultiplied BGRA rows, what a Direct2D bitmap is made of.
+#[allow(dead_code)]
 pub(crate) fn premultiplied_bgra(frame: &Frame) -> Vec<u8> {
     let mut out = Vec::with_capacity((frame.width * frame.height * 4) as usize);
     for pixel in frame.rgba.pixels() {

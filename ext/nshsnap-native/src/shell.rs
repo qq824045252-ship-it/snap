@@ -437,10 +437,136 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use crate::json_escape;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const DESKTOP_ID: &str = "dev.nshsnap.desktop";
+    const IMAGE_MIMES: [&str; 5] = [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/bmp",
+        "image/gif",
+    ];
+
+    fn exe_path() -> Option<PathBuf> {
+        std::env::current_exe().ok()
+    }
+
+    fn applications_dir() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join(".local/share/applications"))
+    }
+
+    fn desktop_file() -> Option<PathBuf> {
+        Some(applications_dir()?.join(DESKTOP_ID))
+    }
+
+    pub(super) fn register() -> String {
+        let Some(exe) = exe_path() else {
+            return json_error("找不到当前可执行文件路径");
+        };
+        let Some(dir) = applications_dir() else {
+            return json_error("无法确定 HOME 目录");
+        };
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            return json_error(&format!("创建应用目录失败：{error}"));
+        }
+        let Some(path) = desktop_file() else {
+            return json_error("无法确定 .desktop 路径");
+        };
+        let exe_str = exe.to_string_lossy().replace('"', "\\\"");
+        // Quote only when needed: xdg-mime's Exec check takes an unquoted
+        // absolute path; a quoted one makes `xdg-mime query default` ignore
+        // the entry even when the file exists.
+        let exec_path = if exe_str.chars().any(char::is_whitespace) {
+            format!("\"{exe_str}\"")
+        } else {
+            exe_str
+        };
+        let mimes = IMAGE_MIMES.join(";");
+        let contents = format!(
+            "[Desktop Entry]\nType=Application\nName=nshsnap\nComment=本地看图、标注、OCR 与截图\nExec={exec_path} %F\nIcon=image-x-generic\nTerminal=false\nCategories=Graphics;Viewer;\nMimeType={mimes};\nNoDisplay=false\nStartupNotify=true\n"
+        );
+        if let Err(error) = std::fs::write(&path, contents) {
+            return json_error(&format!("写入 {} 失败：{error}", path.display()));
+        }
+        let _ = Command::new("update-desktop-database")
+            .arg(&dir)
+            .output();
+        format!(
+            "{{\"ok\":true,\"packaged\":true,\"exe\":\"{}\"}}",
+            json_escape(&exe.to_string_lossy())
+        )
+    }
+
+    pub(super) fn defaults() -> String {
+        let mut ours: Vec<&str> = Vec::new();
+        let mut details: Vec<String> = Vec::new();
+        for mime in IMAGE_MIMES {
+            let mine = Command::new("xdg-mime")
+                .args(["query", "default", mime])
+                .output()
+                .map(|output| {
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).trim() == DESKTOP_ID
+                })
+                .unwrap_or(false);
+            if mine {
+                ours.push(mime);
+            }
+            details.push(format!(
+                "\"{}\":{{\"desktop\":\"{}\",\"ours\":{mine}}}",
+                mime, DESKTOP_ID
+            ));
+        }
+        let packaged = exe_path().is_some();
+        format!(
+            "{{\"ok\":true,\"packaged\":{packaged},\"allDefault\":{},\"defaultFor\":[{}],\"extensions\":{{{}}}}}",
+            ours.len() == IMAGE_MIMES.len(),
+            ours.iter()
+                .map(|mime| format!("\"{mime}\""))
+                .collect::<Vec<_>>()
+                .join(","),
+            details.join(",")
+        )
+    }
+
+    fn make_default() -> bool {
+        let mut command = Command::new("xdg-mime");
+        command.arg("default").arg(DESKTOP_ID);
+        for mime in IMAGE_MIMES {
+            command.arg(mime);
+        }
+        command
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    pub(super) fn open_default_apps() -> bool {
+        make_default()
+    }
+
+    pub(super) fn open_with(_path: &str) -> bool {
+        make_default()
+    }
+
+    fn json_error(message: &str) -> String {
+        format!(
+            "{{\"ok\":false,\"packaged\":false,\"error\":\"{}\"}}",
+            json_escape(message)
+        )
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
     pub(super) fn register() -> String {
-        "{\"ok\":false,\"packaged\":false,\"error\":\"文件关联目前只在 Windows 上注册\"}".to_owned()
+        "{\"ok\":false,\"packaged\":false,\"error\":\"文件关联目前只在 Windows / Linux 上注册\"}".to_owned()
     }
 
     pub(super) fn defaults() -> String {

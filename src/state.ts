@@ -1,4 +1,5 @@
 import { Image, Storage, computed, signal } from "nsh";
+import { toast as showToast } from "nsh-omarchy";
 import type { PixelSize } from "nsh/types";
 import type {
   Annotation,
@@ -85,7 +86,9 @@ export interface ImageDefaultState {
 
 export const imageDefault = signal<ImageDefaultState | null>(null);
 
-export const toast = signal<{ text: string; tone: "info" | "success" | "error" } | null>(null);
+/** The active Omarchy theme (name + light/dark), mirrored from `Omarchy.onChange`. */
+export const omarchyTheme = signal<{ name: string; mode: "dark" | "light" } | null>(null);
+
 /** The last thing the app did, kept in the status pill so it stays readable. */
 export const lastMessage = signal("");
 export interface ScrollShotSession {
@@ -222,13 +225,14 @@ export function cancelCrop() {
   cropRect.set(null);
 }
 
-let toastTimer: number | undefined;
-
 export function notify(text: string, tone: "info" | "success" | "error" = "info") {
-  toast.set({ text, tone });
   lastMessage.set(text);
-  if (toastTimer !== undefined) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.set(null), 2800);
+  showToast({
+    title: text,
+    kind: tone,
+    // Errors stay until dismissed (Omarchy's default); other notices fade.
+    timeout: tone === "error" ? null : 1800,
+  });
 }
 
 export function emptyOcr(statusText = ""): OcrState {
@@ -568,6 +572,7 @@ export function replaceActiveCropped(
     height,
     annotations,
     ocr: emptyOcr(),
+    cropped: true,
   }));
   cropMode.set(false);
   cropRect.set(null);

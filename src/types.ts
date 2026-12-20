@@ -94,6 +94,8 @@ export interface GalleryItem {
   autoLoaded?: boolean;
   /** The image file this came from, when it has one: what pinning reloads. */
   filePath?: string;
+  /** Its pixels were replaced by a crop, so `filePath` no longer matches `src`. */
+  cropped?: boolean;
   /** Kept across launches: its path is saved and read again at startup. */
   pinned?: boolean;
 }

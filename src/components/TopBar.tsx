@@ -1,5 +1,15 @@
-import { Text, View } from "nsh";
+import { Text, View, token } from "nsh";
 import { Application, isAvailable as desktopAvailable } from "nsh/desktop";
+import {
+  Badge,
+  Button,
+  IconButton as OmarchyIconButton,
+  Omarchy,
+  Popover,
+  Separator,
+  Shortcut,
+  Switch,
+} from "nsh-omarchy";
 import { becomeDefaultViewer, captureScreen, copyImage, savePng } from "../io";
 import {
   activeItem,
@@ -22,165 +32,105 @@ import {
   zoomIn,
   zoomOut,
 } from "../state";
-import { Divider, IconButton } from "./AnnotateControls";
-import { Chip } from "./Chip";
+import { IconButton } from "./AnnotateControls";
 import { UpdatePanel } from "./UpdatePanel";
 
-export function SettingsPopover() {
+function SettingsContent() {
   return (
-    <If when={settingsOpen()}>
+    <View style={{ gap: 12, width: 260 }}>
+      {/* Default image viewer */}
+      <View style={{ gap: 2 }}>
+        <Text class="text-foreground" style={{ fontSize: 12.5, fontWeight: 600 }}>
+          默认看图应用
+        </Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+          双击图片时使用 nshsnap 打开
+        </Text>
+        <If
+          when={imageDefault()}
+          else={
+            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+              打包版可用
+            </Text>
+          }
+        >
+          {(state) => (
+            <If
+              when={!state().allDefault}
+              else={<Badge label="已设为默认" variant="success" />}
+            >
+              <View style={{ flexDirection: "row", paddingTop: 4 }}>
+                <Button
+                  label="设为默认"
+                  size="small"
+                  onPress={() => {
+                    settingsOpen.set(false);
+                    void becomeDefaultViewer();
+                  }}
+                />
+              </View>
+            </If>
+          )}
+        </If>
+      </View>
+
+      <Separator />
+
+      {/* Launch at login */}
+      <If when={desktopAvailable}>
+        <View style={{ gap: 4 }}>
+          <Switch
+            label="开机自启动"
+            checked={launchAtLogin()}
+            onChange={({ checked }) => {
+              void Application.setLaunchAtLogin(checked)
+                .then(() => {
+                  launchAtLogin.set(checked);
+                  notify(checked ? "已开启开机自启动" : "已关闭开机自启动", "success");
+                })
+                .catch(() => {
+                  notify("设置开机自启动失败", "error");
+                });
+            }}
+          />
+          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            后台常驻托盘随时响应截图
+          </Text>
+        </View>
+      </If>
+
+      {/* In-app update */}
+      <UpdatePanel />
+
+      <Separator />
+
+      {/* Shortcut info */}
       <View
         style={{
-          position: "absolute",
-          left: 0,
-          top: 0,
-          right: 0,
-          bottom: 0,
-          pointerEvents: "box-none",
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
         }}
       >
-        {/* Transparent click-away backdrop */}
-        <View
-          role="button"
-          onPress={() => settingsOpen.set(false)}
-          style={{
-            position: "absolute",
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: "transparent",
-          }}
-        />
-        <View
-          style={{
-            position: "absolute",
-            right: 16,
-            top: 52,
-            width: 268,
-            padding: 14,
-            gap: 12,
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: "rgba(255,255,255,0.12)",
-            backgroundColor: "#1E1F20",
-            pointerEvents: "auto",
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ fontSize: 13, fontWeight: 700, color: "#E3E3E3" }}>设置</Text>
-            <IconButton
-              icon="cancel"
-              label="关闭"
-              size="sm"
-              onPress={() => settingsOpen.set(false)}
-            />
-          </View>
-
-          {/* Default image viewer */}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-            }}
-          >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ fontSize: 12.5, fontWeight: 600, color: "#E3E3E3" }}>默认看图应用</Text>
-              <Text style={{ fontSize: 11, color: "#8E918F" }}>双击图片时使用 nshsnap 打开</Text>
-            </View>
-            <If
-              when={imageDefault()}
-              else={<Text style={{ fontSize: 11, color: "#7C8085" }}>打包版可用</Text>}
-            >
-              {(state) => (
-                <If
-                  when={!state().allDefault}
-                  else={<Text style={{ fontSize: 11.5, fontWeight: 600, color: "#81C995" }}>已设为默认</Text>}
-                >
-                  <Chip
-                    label="设为默认"
-                    tone="subtle"
-                    onPress={() => {
-                      settingsOpen.set(false);
-                      void becomeDefaultViewer();
-                    }}
-                  />
-                </If>
-              )}
-            </If>
-          </View>
-
-          {/* Launch at login */}
-          <If when={desktopAvailable}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={{ fontSize: 12.5, fontWeight: 600, color: "#E3E3E3" }}>开机自启动</Text>
-                <Text style={{ fontSize: 11, color: "#8E918F" }}>后台常驻托盘随时响应截图</Text>
-              </View>
-              <Chip
-                label={launchAtLogin() ? "已开启" : "未开启"}
-                tone={launchAtLogin() ? "subtle" : "solid"}
-                onPress={() => {
-                  const next = !launchAtLogin();
-                  void Application.setLaunchAtLogin(next)
-                    .then(() => {
-                      launchAtLogin.set(next);
-                      notify(next ? "已开启开机自启动" : "已关闭开机自启动", "success");
-                    })
-                    .catch(() => {
-                      notify("设置开机自启动失败", "error");
-                    });
-                }}
-              />
-            </View>
-          </If>
-
-          {/* In-app update */}
-          <UpdatePanel />
-
-          {/* Shortcut info */}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingTop: 8,
-              borderTopWidth: 1,
-              borderTopColor: "rgba(255,255,255,0.08)",
-            }}
-          >
-            <Text style={{ fontSize: 12, color: "#9AA0A6" }}>全局截图快捷键</Text>
-            <Text style={{ fontSize: 12, fontWeight: 600, color: "#A8C7FA" }}>
-              {captureShortcutLabel() || "Alt+A"}
-            </Text>
-          </View>
-        </View>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          全局截图快捷键
+        </Text>
+        <Shortcut keys={Omarchy.shortcutLabel(captureShortcutLabel() || "Alt+A")} />
       </View>
-    </If>
+    </View>
   );
 }
 
 export function TopBar() {
   return (
     <View
+      class="bg-surface border-b border-border"
       style={{
         height: 48,
         flexDirection: "row",
         alignItems: "center",
         paddingLeft: 12,
         paddingRight: 14,
-        borderBottomWidth: 1,
-        borderBottomColor: "rgba(255,255,255,0.08)",
-        backgroundColor: "#131314",
       }}
     >
       {/* Zone 1: Sidebar toggle + Brand + quiet file metadata */}
@@ -199,12 +149,14 @@ export function TopBar() {
           }}
           style={{ cursor: "pointer", paddingRight: 2 }}
         >
-          <Text style={{ fontSize: 15, fontWeight: 700, color: "#E3E3E3" }}>nshsnap</Text>
+          <Text class="text-foreground" style={{ fontSize: 15, fontWeight: 700 }}>
+            nshsnap
+          </Text>
         </View>
         <Text
+          class="text-muted-foreground"
           style={{
             fontSize: 11.5,
-            color: "#7C8085",
             numberOfLines: 1,
             textOverflow: "ellipsis",
             flex: 1,
@@ -225,7 +177,7 @@ export function TopBar() {
         <View
           role="button"
           accessibilityLabel="重置为 100%"
-          tooltip={<Text style={{ fontSize: 11, color: "#E3E3E3" }}>点击还原 100% 原始像素</Text>}
+          tooltip={<Text style={{ fontSize: 11, color: token("foreground") }}>点击还原 100% 原始像素</Text>}
           onPress={actualSize}
           style={{
             height: 28,
@@ -237,9 +189,9 @@ export function TopBar() {
             justifyContent: "center",
             cursor: "pointer",
           }}
-          hoverStyle={{ backgroundColor: "#282A2C" }}
+          hoverStyle={{ backgroundColor: token("accent") }}
         >
-          <Text style={{ fontSize: 12, fontWeight: 600, color: "#C4C7C5" }}>
+          <Text class="text-foreground" style={{ fontSize: 12, fontWeight: 600 }}>
             {`${Math.round(zoom() * 100)}%`}
           </Text>
         </View>
@@ -276,19 +228,26 @@ export function TopBar() {
           disabled={!activeItem()}
           onPress={() => void savePng()}
         />
-        <Divider />
-        <Chip
-          label="截图"
-          tone="primary"
-          onPress={() => void captureScreen()}
-        />
-        <IconButton
-          icon="settings"
-          label="设置"
-          size="sm"
-          active={settingsOpen()}
-          onPress={() => settingsOpen.set(!settingsOpen())}
-        />
+        <Separator layout="vertical" />
+        <Button label="截图" variant="primary" size="small" onPress={() => void captureScreen()} />
+        <Popover
+          trigger={
+            <OmarchyIconButton
+              icon="settings"
+              label="设置"
+              variant="ghost"
+              size="small"
+              selected={settingsOpen()}
+            />
+          }
+          title="设置"
+          placement="bottom"
+          align="end"
+          open={settingsOpen()}
+          onOpenChange={({ open }) => settingsOpen.set(open)}
+        >
+          <SettingsContent />
+        </Popover>
       </View>
     </View>
   );
