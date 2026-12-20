@@ -121,8 +121,8 @@ interface FxReply {
   error?: string;
 }
 
-function acceptPatch(annotationId: string, raw: string, myGeneration: number) {
-  if (myGeneration !== generation) return;
+function acceptPatch(annotationId: string, raw: string, myGeneration: number): boolean {
+  if (myGeneration !== generation) return false;
   try {
     const reply = JSON.parse(raw) as FxReply;
     if (
@@ -133,7 +133,7 @@ function acceptPatch(annotationId: string, raw: string, myGeneration: number) {
       typeof reply.width !== "number" ||
       typeof reply.height !== "number"
     ) {
-      return;
+      return false;
     }
     patches.set(annotationId, {
       dataUrl: reply.dataUrl,
@@ -143,8 +143,17 @@ function acceptPatch(annotationId: string, raw: string, myGeneration: number) {
       height: reply.height,
     });
     fxRevision.set(fxRevision() + 1);
+    return true;
   } catch {
     // Ignore malformed replies; the placeholder stays.
+    return false;
+  }
+}
+
+/** Allows the same region to be requested again after a failed attempt. */
+function forgetSignature(annotationId: string, signature: string) {
+  if (signatures.get(annotationId) === signature) {
+    signatures.delete(annotationId);
   }
 }
 
@@ -170,8 +179,14 @@ export function requestCaptureFx(session: CaptureSession, annotation: Annotation
     strength,
   });
   void ImageFx.captureRegionFx(args)
-    .then((raw) => acceptPatch(annotation.id, raw, myGeneration))
-    .catch(() => {})
+    .then((raw) => {
+      if (!acceptPatch(annotation.id, raw, myGeneration) && myGeneration === generation) {
+        forgetSignature(annotation.id, signature);
+      }
+    })
+    .catch(() => {
+      if (myGeneration === generation) forgetSignature(annotation.id, signature);
+    })
     .finally(() => {
       if (myGeneration === generation) pending.delete(annotation.id);
     });
@@ -196,7 +211,10 @@ export function requestImageFx(item: GalleryItem, annotation: Annotation) {
     try {
       const filePath = item.filePath && !item.cropped ? item.filePath : undefined;
       const dataUrl = filePath ? undefined : await itemDataUrl(item);
-      if (!filePath && !dataUrl) return;
+      if (!filePath && !dataUrl) {
+        if (myGeneration === generation) forgetSignature(annotationId, signature);
+        return;
+      }
       const raw = await ImageFx.imageRegionFx(
         JSON.stringify({
           itemId: item.id,
@@ -210,9 +228,13 @@ export function requestImageFx(item: GalleryItem, annotation: Annotation) {
           strength,
         }),
       );
-      acceptPatch(annotationId, raw, myGeneration);
+      if (!acceptPatch(annotationId, raw, myGeneration) && myGeneration === generation) {
+        forgetSignature(annotationId, signature);
+      }
     } catch {
-      // Keep the dashed placeholder; the next change retries.
+      // Keep the dashed placeholder; clearing the signature lets a later
+      // request with the same parameters retry instead of staying stuck.
+      if (myGeneration === generation) forgetSignature(annotationId, signature);
     } finally {
       if (myGeneration === generation) pending.delete(annotationId);
     }
