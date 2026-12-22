@@ -355,12 +355,18 @@ function Root() {
             defaultMode="fullScreen"
             level="aboveDock"
             taskbar={false}
-            resizable={false}
             movable={false}
             closeOnEscape
             onClosePress={cancelCapture}
             ref={(win) => {
-              setTimeout(() => win.focus(), 60);
+              setTimeout(() => {
+                // Linux (GTK) does not always honor defaultMode on a window
+                // created while another one is hidden; asking again makes the
+                // selector cover the display instead of sitting small, which
+                // would scale the whole capture down inside the overlay.
+                win.setMode("fullScreen");
+                win.focus();
+              }, 60);
             }}
           >
             <CaptureOverlay session={session} />

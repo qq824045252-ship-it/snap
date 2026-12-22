@@ -332,26 +332,30 @@ export function Stage() {
       onTouchCancel={onTouchEnd}
       onWheel={onWheel}
     >
-      {(() => {
-        const item = activeItem();
-        if (!item) return null;
-        const scale = zoom();
-        const c = centreOf(stageSize(), pan());
-        return (
-          <Image
-            src={item.src}
-            style={{
-              position: "absolute",
-              left: c.x - (item.width * scale) / 2,
-              top: c.y - (item.height * scale) / 2,
-              width: item.width * scale,
-              height: item.height * scale,
-              rotate: `${item.rotation}deg`,
-              pointerEvents: "none",
-            }}
-          />
-        );
-      })()}
+      {/*
+        The image element is created once and only its props bind to state.
+        Wrapping it in an item-reading thunk made every annotation commit (which
+        replaces the item object) build a fresh <Image> node, so rapid clicks
+        dropped and reloaded the picture — a visible flicker.
+      */}
+      <Image
+        src={activeItem()?.src}
+        style={(() => {
+          const item = activeItem();
+          if (!item) return { display: "none" as const };
+          const scale = zoom();
+          const c = centreOf(stageSize(), pan());
+          return {
+            position: "absolute" as const,
+            left: c.x - (item.width * scale) / 2,
+            top: c.y - (item.height * scale) / 2,
+            width: item.width * scale,
+            height: item.height * scale,
+            rotate: `${item.rotation}deg`,
+            pointerEvents: "none" as const,
+          };
+        })()}
+      />
 
       <Canvas
         style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, pointerEvents: "none" }}
