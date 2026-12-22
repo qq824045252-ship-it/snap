@@ -1,5 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { finishScrollCapture, togglePinImage } from "./src/io";
+import { dotRadiusFor } from "./src/draw";
+import { TOOL_PRESETS } from "./src/components/presets";
 import {
   clearClipboardHistory,
   clipboardHistory,
@@ -80,7 +82,7 @@ async function openOneImage(app: Awaited<ReturnType<typeof open>>) {
 test("opens on the unified viewer with streamlined top bar, gallery and compact dock", async () => {
   const app = await openDesktopApp();
   const texts = app.texts();
-  for (const label of ["nshsnap", "图片", "截图", "文件夹", "标注"]) {
+  for (const label of ["nshsnap", "图片", "截图", "文件夹"]) {
     expect(texts).toContain(label);
   }
   expect(texts).not.toContain("全部");
@@ -332,6 +334,42 @@ test("剪贴板历史：点一条会真的写进剪贴板，并提到最前面",
   expect(said.tone).toBe("success");
   expect(said.text).toContain("已复制到剪贴板");
   expect(clipboardHistory()[0]).toBe("要粘的东西");
+});
+
+test("圆点预设：小 / 中 / 大对应三档递增半径", () => {
+  expect(TOOL_PRESETS.dot?.map((option) => option.id)).toEqual(["small", "medium", "large"]);
+  expect(dotRadiusFor("small")).toBeLessThan(dotRadiusFor("medium"));
+  expect(dotRadiusFor("medium")).toBeLessThan(dotRadiusFor("large"));
+});
+
+test("圆点工具：单击放置圆点，预设可选小 / 中 / 大", async () => {
+  const app = await openDesktopApp();
+  await openOneImage(app);
+  await app.press("标注");
+  await app.press("圆点");
+
+  const stamp = async (x: number, y: number) => {
+    await app.touch([
+      {
+        id: 1,
+        actions: [
+          { type: "down", target: "id:annotate-stage", position: { x, y } },
+          { type: "up" },
+        ],
+      },
+    ]);
+  };
+
+  await stamp(400, 300);
+  expect(app.texts().some((text) => text.includes("1 处标注"))).toBe(true);
+
+  await app.press("小点");
+  await stamp(420, 320);
+  expect(app.texts().some((text) => text.includes("2 处标注"))).toBe(true);
+
+  await app.press("大点");
+  await stamp(440, 340);
+  expect(app.texts().some((text) => text.includes("3 处标注"))).toBe(true);
 });
 
 test("标注文字：点输入框不会把文字框挪走", async () => {

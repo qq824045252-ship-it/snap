@@ -22,6 +22,10 @@ export type IconName =
   | "mosaicPixel"
   | "mosaicBlur"
   | "step"
+  | "dot"
+  | "dotSmall"
+  | "dotMedium"
+  | "dotLarge"
   | "text"
   | "textSmall"
   | "textMedium"
@@ -289,6 +293,30 @@ export function paintIcon(
       ctx.stroke();
       ctx.font = '600 8.5px "DM Sans", sans-serif';
       ctx.fillText("1", 9, 9.4);
+      break;
+    }
+    case "dot": {
+      ctx.beginPath();
+      ctx.arc(9, 9, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case "dotSmall": {
+      ctx.beginPath();
+      ctx.arc(9, 9, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case "dotMedium": {
+      ctx.beginPath();
+      ctx.arc(9, 9, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case "dotLarge": {
+      ctx.beginPath();
+      ctx.arc(9, 9, 5.6, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
     case "text": {

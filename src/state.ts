@@ -45,6 +45,7 @@ export const toolPresets = signal<Partial<Record<Tool, Preset>>>({
   pen: "solid",
   highlight: "brush",
   mosaic: "pixel",
+  dot: "medium",
   text: "medium",
 });
 export const color = signal("#F28B82");

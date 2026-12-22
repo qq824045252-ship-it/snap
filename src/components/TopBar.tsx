@@ -229,7 +229,14 @@ export function TopBar() {
           onPress={() => void savePng()}
         />
         <Separator layout="vertical" />
-        <Button label="截图" variant="primary" size="small" onPress={() => void captureScreen()} />
+        <IconButton
+          icon="camera"
+          label="截图"
+          shortcut={captureShortcutLabel() || "Alt+A"}
+          tone="primary"
+          size="sm"
+          onPress={() => void captureScreen()}
+        />
         <Popover
           trigger={
             <OmarchyIconButton

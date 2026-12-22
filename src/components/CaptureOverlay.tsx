@@ -5,7 +5,7 @@ import { Screen } from "nshsnap-native";
 import { cancelCapture, finishCapture } from "../io";
 import { copyCapture, fullScreenRect, ocrCapture, saveCapture } from "../capture";
 import { SCROLL_PANEL_MAX_HEIGHT, SCROLL_PANEL_MIN_HEIGHT, SCROLL_PANEL_WIDTH, runScrollShot } from "../scrollshot";
-import { drawAnnotation, textSizeFor } from "../draw";
+import { dotRadiusFor, drawAnnotation, textSizeFor } from "../draw";
 import { clearFxPatches, requestCaptureFx } from "../fx";
 import {
   color,
@@ -133,6 +133,8 @@ function annotationViewBounds(annotation: Annotation, vp: Viewport): Rect | null
     pad = annotation.preset === "block" ? 6 : annotation.width * 2 + 4;
   } else if (annotation.tool === "step") {
     pad = Math.max(annotation.width * 3.4, 13) + 4;
+  } else if (annotation.tool === "dot") {
+    pad = dotRadiusFor(annotation.preset) + 4;
   } else if (annotation.tool === "arrow") {
     pad = Math.max(annotation.width * 3.2, 10) + 4;
   }
@@ -637,7 +639,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
         return;
       }
       const currentTool = tool();
-      const singlePoint = currentTool === "step" || currentTool === "text";
+      const singlePoint = currentTool === "step" || currentTool === "dot" || currentTool === "text";
       const start = clampToRect(pt, current);
       const preset = presetFor(currentTool);
       draft.set({
@@ -692,7 +694,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     const rect = selection();
     if (!current || !rect) return;
     const point = clampToRect(pt, rect);
-    const singlePoint = current.tool === "step" || current.tool === "text";
+    const singlePoint = current.tool === "step" || current.tool === "dot" || current.tool === "text";
     const freehand = current.tool === "pen" || current.tool === "highlight";
     const points = freehand
       ? [...current.points, point]
@@ -755,7 +757,7 @@ export function CaptureOverlay(props: { session: Accessor<CaptureSession> }) {
     const current = draft();
     draft.set(null);
     if (!current) return;
-    const meaningful = movedEnough || current.tool === "step" || current.tool === "text";
+    const meaningful = movedEnough || current.tool === "step" || current.tool === "dot" || current.tool === "text";
     if (!meaningful) return;
     commit([...annotations(), current]);
     if (current.tool === "step") stepCounter.set(stepCounter() + 1);

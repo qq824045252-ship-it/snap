@@ -11,6 +11,7 @@ export const TOOL_BUTTONS: { id: Tool; icon: IconName; label: string; shortcut: 
   { id: "arrow", icon: "arrow", label: "箭头", shortcut: "A" },
   { id: "rect", icon: "rect", label: "矩形", shortcut: "R" },
   { id: "ellipse", icon: "ellipse", label: "椭圆", shortcut: "E" },
+  { id: "dot", icon: "dot", label: "圆点", shortcut: "D" },
   { id: "pen", icon: "pen", label: "画笔", shortcut: "P" },
   { id: "highlight", icon: "highlight", label: "高亮", shortcut: "H" },
   { id: "mosaic", icon: "mosaic", label: "马赛克", shortcut: "M" },

@@ -41,6 +41,11 @@ export const TOOL_PRESETS: Partial<Record<Tool, PresetOption[]>> = {
     { id: "pixel", label: "马赛克", icon: "mosaicPixel" },
     { id: "blur", label: "高斯模糊", icon: "mosaicBlur" },
   ],
+  dot: [
+    { id: "small", label: "小点", icon: "dotSmall" },
+    { id: "medium", label: "中点", icon: "dotMedium" },
+    { id: "large", label: "大点", icon: "dotLarge" },
+  ],
   text: [
     { id: "small", label: "小字", icon: "textSmall" },
     { id: "medium", label: "中字", icon: "textMedium" },

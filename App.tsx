@@ -259,6 +259,7 @@ function App() {
     ["h", "highlight"],
     ["m", "mosaic"],
     ["n", "step"],
+    ["d", "dot"],
     ["t", "text"],
   ];
   for (const [key, target] of toolKeys) {

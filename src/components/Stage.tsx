@@ -193,7 +193,7 @@ export function Stage() {
 
     if (inlineText()) commitInlineText();
 
-    const singlePoint = currentTool === "step";
+    const singlePoint = currentTool === "step" || currentTool === "dot";
     const preset = presetFor(currentTool);
     draft.set({
       id: nextId("draft"),
@@ -248,7 +248,7 @@ export function Stage() {
 
     const current = draft();
     if (!current) return;
-    const singlePoint = current.tool === "step";
+    const singlePoint = current.tool === "step" || current.tool === "dot";
     const freehand = current.tool === "pen" || current.tool === "highlight";
     const points = freehand
       ? [...current.points, point]

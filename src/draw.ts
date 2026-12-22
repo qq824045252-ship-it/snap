@@ -53,6 +53,14 @@ export function textSizeFor(preset?: string): number {
   return TEXT_SIZES[preset ?? "medium"] ?? TEXT_SIZES.medium;
 }
 
+/** Radius (in view points) of the round dot marks, by preset. */
+const DOT_RADII: Record<string, number> = { small: 4, medium: 7, large: 11 };
+
+/** The radius a dot annotation draws with, in view points. */
+export function dotRadiusFor(preset?: string): number {
+  return DOT_RADII[preset ?? "medium"] ?? DOT_RADII.medium;
+}
+
 /** The centre the image is drawn around, in view points. */
 export function centreOf(size: Size, pan: Pt): Pt {
   return { x: size.width / 2 + pan.x, y: size.height / 2 + pan.y };
@@ -226,6 +234,15 @@ export function drawAnnotation(ctx: Ctx2D, a: Annotation, zoom: number) {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(String(a.step ?? 1), first.x, first.y);
+      break;
+    }
+    case "dot": {
+      // Dot sizes are screen points (like stroke widths), so a small mark stays
+      // a small mark at any zoom and exports at its 1:1 pixel size.
+      const r = dotRadiusFor(a.preset) / zoom;
+      ctx.beginPath();
+      ctx.arc(first.x, first.y, r, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
     case "text": {

@@ -29,7 +29,6 @@ import {
   TOOL_BUTTONS,
   presetOptions,
 } from "./AnnotateControls";
-import { Button } from "nsh-omarchy";
 
 export { COLOURS, Divider, Swatch };
 
@@ -107,10 +106,10 @@ export function ViewerDock() {
 
         <Divider />
 
-        <Button
+        <IconButton
+          icon="annotate"
           label="标注"
-          variant="primary"
-          size="small"
+          tone="primary"
           disabled={!activeItem()}
           onPress={enterAnnotate}
         />
