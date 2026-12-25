@@ -348,6 +348,7 @@ pub fn open_capture_overlay(cx: &mut App) {
         Ok(frame) => frame,
         Err(err) => {
             eprintln!("nshsnap capture failed: {err}");
+            cx.quit();
             return;
         }
     };
@@ -364,6 +365,13 @@ pub fn open_capture_overlay(cx: &mut App) {
                 keyboard_interactivity: KeyboardInteractivity::Exclusive,
                 ..Default::default()
             }),
+            // Layer-shell: a 0x0 requested size with all four edges anchored
+            // lets the compositor hand us the full output size (see
+            // WaylandLayerSurfaceState::configured_size: requested 0 -> suggested).
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(0.0), px(0.0)),
+            ))),
             titlebar: None,
             focus: true,
             show: true,

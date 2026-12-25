@@ -61,8 +61,47 @@ pub fn release() {
     *slot() = None;
 }
 
-/// Capture the primary monitor and visible windows into the Rust frame slot.
+/// Capture the active monitor (focused output on Wayland/Hyprland, primary on
+/// X11/Windows) and visible windows into the Rust frame slot.
 pub fn capture_primary_screen() -> Result<Arc<Frame>, String> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return capture_wayland();
+    }
+
+    capture_xcap()
+}
+
+#[cfg(target_os = "linux")]
+fn capture_wayland() -> Result<Arc<Frame>, String> {
+    use libwayshot::WayshotConnection;
+
+    let focused = crate::core::window_linux::focused_monitor();
+    let wayshot = WayshotConnection::new()
+        .map_err(|e| format!("无法连接 Wayland 截屏协议 (wlr-screencopy)：{e}"))?;
+    let outputs = wayshot.get_all_outputs();
+    let output = focused
+        .as_ref()
+        .and_then(|mon| outputs.iter().find(|o| o.name == mon.name))
+        .or_else(|| outputs.first())
+        .ok_or_else(|| "未找到可用 Wayland 显示器".to_owned())?;
+
+    let rgba = wayshot
+        .screenshot_single_output(output, false)
+        .map_err(|e| format!("Wayland 截屏失败：{e}"))?
+        .into_rgba8();
+    let (img_w, img_h) = rgba.dimensions();
+
+    let (mon_x, mon_y, mon_w, mon_h) = match focused {
+        Some(mon) => (mon.x, mon.y, mon.logical_w, mon.logical_h),
+        None => (0, 0, img_w, img_h),
+    };
+
+    let windows = collect_visible_windows(mon_x, mon_y, mon_w, mon_h, img_w, img_h);
+    Ok(store(rgba, windows))
+}
+
+fn capture_xcap() -> Result<Arc<Frame>, String> {
     let monitors = xcap::Monitor::all().map_err(|e| format!("无法枚举显示器：{e}"))?;
     let monitor = monitors
         .into_iter()

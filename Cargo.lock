@@ -4237,6 +4237,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "libwayshot"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f970abf8d42b2b2d66b7f2ac5522199bebdbc74592ab9dd4ddacf731a3c48cb3"
+dependencies = [
+ "image",
+ "memmap2",
+ "rustix 1.1.7",
+ "thiserror 2.0.24",
+ "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "libwayshot-xcap"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4833,6 +4850,7 @@ version = "0.4.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "libwayshot",
  "oar-ocr",
  "rfd",
  "serde",

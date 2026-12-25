@@ -1,8 +1,64 @@
-//! Window geometry detection on Linux desktops (Hyprland IPC).
+//! Monitor and window geometry detection on Linux desktops (Hyprland IPC).
 
 use crate::model::DetectedWindow;
 use serde_json::Value;
 use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusedMonitor {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub logical_w: u32,
+    pub logical_h: u32,
+}
+
+/// Active/focused monitor on Hyprland (where the cursor/focus currently is),
+/// with logical geometry matching `hyprctl -j clients` coordinates.
+pub fn focused_monitor() -> Option<FocusedMonitor> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return None;
+    }
+    let monitors = hyprctl_json("monitors")?;
+    parse_focused_monitor(&monitors)
+}
+
+pub fn parse_focused_monitor(monitors: &Value) -> Option<FocusedMonitor> {
+    let list = monitors.as_array()?;
+    let m = list
+        .iter()
+        .find(|m| m["focused"].as_bool() == Some(true))
+        .or_else(|| list.first())?;
+    let name = m["name"].as_str()?.trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    let x = number(&m["x"]).unwrap_or(0.0).round() as i32;
+    let y = number(&m["y"]).unwrap_or(0.0).round() as i32;
+    let (logical_w, logical_h) = monitor_logical_size(m);
+    Some(FocusedMonitor {
+        name,
+        x,
+        y,
+        logical_w,
+        logical_h,
+    })
+}
+
+fn monitor_logical_size(m: &Value) -> (u32, u32) {
+    let scale = number(&m["scale"]).filter(|s| *s > 0.0).unwrap_or(1.0);
+    let raw_w = number(&m["width"]).unwrap_or(0.0);
+    let raw_h = number(&m["height"]).unwrap_or(0.0);
+    let transform = m["transform"].as_i64().unwrap_or(0);
+    let (eff_w, eff_h) = if transform % 2 != 0 {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    let lw = (eff_w / scale).round().max(1.0) as u32;
+    let lh = (eff_h / scale).round().max(1.0) as u32;
+    (lw, lh)
+}
 
 /// Visible windows of the captured monitor in capture pixel coordinates,
 /// or `None` when not running under Hyprland (caller falls back to `xcap`).
@@ -51,12 +107,11 @@ fn active_workspace_id(
     let monitor = list.iter().min_by_key(|monitor| {
         let x = number(&monitor["x"]).unwrap_or(0.0) as i64;
         let y = number(&monitor["y"]).unwrap_or(0.0) as i64;
-        let w = number(&monitor["width"]).unwrap_or(0.0) as i64;
-        let h = number(&monitor["height"]).unwrap_or(0.0) as i64;
+        let (lw, lh) = monitor_logical_size(monitor);
         (x - i64::from(mon_x)).abs()
             + (y - i64::from(mon_y)).abs()
-            + (w - i64::from(mon_w)).abs()
-            + (h - i64::from(mon_h)).abs()
+            + (i64::from(lw) - i64::from(mon_w)).abs()
+            + (i64::from(lh) - i64::from(mon_h)).abs()
     })?;
     monitor["activeWorkspace"]["id"].as_i64()
 }
@@ -176,7 +231,7 @@ mod tests {
     #[test]
     fn hyprland_windows_scale_with_hi_dpi_and_skip_self() {
         let monitors = json!([
-            { "x": 0, "y": 0, "width": 1600, "height": 1000, "scale": 2.0, "activeWorkspace": { "id": 1 } }
+            { "name": "eDP-1", "x": 0, "y": 0, "width": 3200, "height": 2000, "scale": 2.0, "focused": true, "activeWorkspace": { "id": 1 } }
         ]);
         let clients = json!([
             { "mapped": true, "hidden": false, "at": [100, 50], "size": [600, 400], "workspace": { "id": 1 }, "class": "kitty", "title": "term", "pid": 10, "focusHistoryID": 0 },
@@ -189,5 +244,19 @@ mod tests {
         assert_eq!(out[0].width, 1200.0);
         assert_eq!(out[0].height, 800.0);
         assert_eq!(out[0].app_name, "kitty");
+    }
+
+    #[test]
+    fn parses_focused_monitor_with_scale_and_rotation() {
+        let monitors = json!([
+            { "name": "eDP-1", "x": 0, "y": 0, "width": 3200, "height": 2000, "scale": 2.0, "transform": 0, "focused": false },
+            { "name": "DP-1", "x": 1600, "y": 0, "width": 3840, "height": 2160, "scale": 1.5, "transform": 1, "focused": true }
+        ]);
+        let mon = parse_focused_monitor(&monitors).expect("focused monitor");
+        assert_eq!(mon.name, "DP-1");
+        assert_eq!(mon.x, 1600);
+        assert_eq!(mon.y, 0);
+        assert_eq!(mon.logical_w, 1440);
+        assert_eq!(mon.logical_h, 2560);
     }
 }
