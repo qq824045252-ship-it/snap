@@ -1,4 +1,9 @@
+pub mod capture;
+pub mod clipboard;
 pub mod geometry;
+pub mod image_fx;
+#[cfg(target_os = "linux")]
+pub mod window_linux;
 
 use crate::model::{DetectedWindow, MosaicRegion, OcrLine, Rect};
 
@@ -22,8 +27,6 @@ pub struct FxPatch {
     pub rgba: Vec<u8>,
 }
 
-/// Pure-Rust backend contracts that existing `ext/nshsnap-native/src/*.rs` modules
-/// plug into directly once `nshm` macros are removed.
 pub trait CaptureBackend {
     fn capture_screen(&mut self) -> Result<CaptureFrame, String>;
     fn release_frame(&mut self, id: u64);
