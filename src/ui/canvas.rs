@@ -255,34 +255,44 @@ pub fn paint_annotation(
             if let Ok(path) = pb.build() {
                 window.paint_path(path, color);
             }
-            // Arrowhead at p1 unless preset is plain line/dashed
-            if !matches!(ann.preset, Some(Preset::Line | Preset::Dashed)) {
-                let dx = f32::from(p1.x - p0.x);
-                let dy = f32::from(p1.y - p0.y);
+            // Arrowhead at p1 unless preset is plain line/dashed; Double adds one at p0.
+            let draw_head = |tip: Point<Pixels>, from: Point<Pixels>, window: &mut Window| {
+                let dx = f32::from(tip.x - from.x);
+                let dy = f32::from(tip.y - from.y);
                 let angle = dy.atan2(dx);
                 let head = (lw * 4.0).clamp(10.0, 22.0);
                 let spread = 0.45f32;
                 let left = point(
-                    p1.x - px(head * (angle - spread).cos()),
-                    p1.y - px(head * (angle - spread).sin()),
+                    tip.x - px(head * (angle - spread).cos()),
+                    tip.y - px(head * (angle - spread).sin()),
                 );
                 let right = point(
-                    p1.x - px(head * (angle + spread).cos()),
-                    p1.y - px(head * (angle + spread).sin()),
+                    tip.x - px(head * (angle + spread).cos()),
+                    tip.y - px(head * (angle + spread).sin()),
                 );
                 let mut hb = PathBuilder::fill();
-                hb.move_to(p1);
+                hb.move_to(tip);
                 hb.line_to(left);
                 hb.line_to(right);
                 hb.close();
                 if let Ok(path) = hb.build() {
                     window.paint_path(path, color);
                 }
+            };
+            if !matches!(ann.preset, Some(Preset::Line | Preset::Dashed)) {
+                draw_head(p1, p0, window);
+            }
+            if ann.preset == Some(Preset::Double) {
+                draw_head(p0, p1, window);
             }
         }
-        Tool::Step | Tool::Dot => {
+        Tool::Step => {
+            // Drawn as a GPUI badge div in capture_overlay (circle + number),
+            // matching the exported 5x7 bitmap badge.
+        }
+        Tool::Dot => {
             let center = to_win(ann.points[0]);
-            let r = if ann.tool == Tool::Step { 12.0 } else { (lw * 2.0).clamp(5.0, 14.0) };
+            let r = (lw * 2.0).clamp(5.0, 14.0);
             let mut pb = PathBuilder::fill();
             let segments = 20;
             for i in 0..=segments {

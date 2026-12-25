@@ -3,7 +3,7 @@
 
 use crate::core::geometry::{mosaic_regions, normalize_rect};
 use crate::core::image_fx;
-use crate::model::{Annotation, Pt, Rect, Tool};
+use crate::model::{Annotation, Preset, Pt, Rect, Tool};
 use image::{Rgba, RgbaImage};
 use std::f32::consts::TAU;
 
@@ -38,7 +38,12 @@ fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation) {
         return;
     }
     let to_local = |p: Pt| Pt::new(p.x - area.x, p.y - area.y);
-    let alpha = if ann.tool == Tool::Highlight { 102 } else { 255 };
+    // Alpha matches the preview in canvas.rs: highlight 0.32, soft pen 0.5.
+    let alpha = match ann.tool {
+        Tool::Highlight => 82,
+        Tool::Pen if ann.preset == Some(Preset::Soft) => 128,
+        _ => 255,
+    };
     let color = parse_hex_color(&ann.color, alpha);
     let radius = (ann.width.max(1.0) * 0.5).max(0.75);
 
@@ -47,7 +52,19 @@ fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation) {
             if ann.points.len() >= 2 {
                 let p0 = to_local(ann.points[0]);
                 let p1 = to_local(*ann.points.last().unwrap());
-                draw_arrow(img, p0, p1, radius, color);
+                let dashed = matches!(ann.preset, Some(Preset::Dashed | Preset::DashedArrow));
+                let head_at_end = !matches!(ann.preset, Some(Preset::Line | Preset::Dashed));
+                let head_at_start = ann.preset == Some(Preset::Double);
+                draw_arrow_with(
+                    img,
+                    p0,
+                    p1,
+                    radius,
+                    color,
+                    dashed,
+                    head_at_end,
+                    head_at_start,
+                );
             }
         }
         Tool::Rect => {
@@ -71,7 +88,7 @@ fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation) {
         }
         Tool::Pen | Tool::Highlight => {
             let stroke_r = if ann.tool == Tool::Highlight {
-                (ann.width * 2.2).max(6.0)
+                (ann.width * 2.0).max(6.0)
             } else {
                 radius
             };
@@ -85,7 +102,7 @@ fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation) {
         }
         Tool::Dot => {
             let p = to_local(ann.points[0]);
-            draw_disc(img, p, (ann.width * 1.8).max(5.0), color);
+            draw_disc(img, p, (ann.width * 2.0).clamp(5.0, 14.0), color);
         }
         Tool::Step => {
             let p = to_local(ann.points[0]);
@@ -162,7 +179,16 @@ fn draw_segment(img: &mut RgbaImage, a: Pt, b: Pt, radius: f32, color: Rgba<u8>)
     }
 }
 
-fn draw_arrow(img: &mut RgbaImage, start: Pt, tip: Pt, radius: f32, color: Rgba<u8>) {
+fn draw_arrow_with(
+    img: &mut RgbaImage,
+    start: Pt,
+    tip: Pt,
+    radius: f32,
+    color: Rgba<u8>,
+    dashed: bool,
+    head_at_end: bool,
+    head_at_start: bool,
+) {
     let dx = tip.x - start.x;
     let dy = tip.y - start.y;
     let len = dx.hypot(dy);
@@ -174,12 +200,55 @@ fn draw_arrow(img: &mut RgbaImage, start: Pt, tip: Pt, radius: f32, color: Rgba<
     let uy = dy / len;
     let head_len = (radius * 7.5).clamp(14.0, (len * 0.45).max(14.0));
     let head_half_w = head_len * 0.48;
-    let base = Pt::new(tip.x - ux * head_len, tip.y - uy * head_len);
-    draw_segment(img, start, base, radius, color);
 
-    let left = Pt::new(base.x - uy * head_half_w, base.y + ux * head_half_w);
-    let right = Pt::new(base.x + uy * head_half_w, base.y - ux * head_half_w);
-    fill_triangle(img, tip, left, right, color);
+    // The shaft stops at the base of each head that is drawn.
+    let shaft_start = if head_at_start {
+        Pt::new(start.x + ux * head_len, start.y + uy * head_len)
+    } else {
+        start
+    };
+    let shaft_end = if head_at_end {
+        Pt::new(tip.x - ux * head_len, tip.y - uy * head_len)
+    } else {
+        tip
+    };
+
+    if dashed {
+        // Same 8/5 on-off cadence the preview uses (canvas.rs dash_array).
+        let dash = 8.0f32;
+        let gap = 5.0f32;
+        let period = dash + gap;
+        let shaft_len = (shaft_end.x - shaft_start.x).hypot(shaft_end.y - shaft_start.y);
+        let mut offset = 0.0f32;
+        while offset < shaft_len {
+            let seg_end = (offset + dash).min(shaft_len);
+            let a = Pt::new(
+                shaft_start.x + ux * offset,
+                shaft_start.y + uy * offset,
+            );
+            let b = Pt::new(
+                shaft_start.x + ux * seg_end,
+                shaft_start.y + uy * seg_end,
+            );
+            draw_segment(img, a, b, radius, color);
+            offset += period;
+        }
+    } else {
+        draw_segment(img, shaft_start, shaft_end, radius, color);
+    }
+
+    if head_at_end {
+        let base = Pt::new(tip.x - ux * head_len, tip.y - uy * head_len);
+        let left = Pt::new(base.x - uy * head_half_w, base.y + ux * head_half_w);
+        let right = Pt::new(base.x + uy * head_half_w, base.y - ux * head_half_w);
+        fill_triangle(img, tip, left, right, color);
+    }
+    if head_at_start {
+        let base = Pt::new(start.x + ux * head_len, start.y + uy * head_len);
+        let left = Pt::new(base.x + uy * head_half_w, base.y - ux * head_half_w);
+        let right = Pt::new(base.x - uy * head_half_w, base.y + ux * head_half_w);
+        fill_triangle(img, start, left, right, color);
+    }
 }
 
 fn fill_triangle(img: &mut RgbaImage, a: Pt, b: Pt, c: Pt, color: Rgba<u8>) {
@@ -225,8 +294,8 @@ fn draw_ellipse_outline(img: &mut RgbaImage, rect: Rect, radius: f32, color: Rgb
 
 fn draw_step_badge(img: &mut RgbaImage, center: Pt, step: u32, color: Rgba<u8>) {
     let white = Rgba([255, 255, 255, 255]);
-    draw_disc(img, center, 15.0, white);
-    draw_disc(img, center, 13.0, color);
+    draw_disc(img, center, 14.0, white);
+    draw_disc(img, center, 12.0, color);
 
     let text = step.to_string();
     let scale = 2i32;
@@ -324,5 +393,30 @@ mod tests {
         // Center pixel of digit '1' should be white, outer badge ring green
         assert_eq!(*img.get_pixel(40, 40), Rgba([255, 255, 255, 255]));
         assert_eq!(*img.get_pixel(50, 40), Rgba([52, 199, 89, 255]));
+    }
+
+    #[test]
+    fn export_dashed_arrow_leaves_gaps_and_draws_head() {
+        let mut img = RgbaImage::from_pixel(160, 60, Rgba([0, 0, 0, 255]));
+        let anns = vec![Annotation {
+            id: "d1".into(),
+            tool: Tool::Arrow,
+            color: "#ff3b30".into(),
+            width: 2.0,
+            points: vec![Pt::new(10.0, 30.0), Pt::new(150.0, 30.0)],
+            text: None,
+            step: None,
+            preset: Some(Preset::DashedArrow),
+        }];
+        composite_annotations(&mut img, Rect::new(0.0, 0.0, 160.0, 60.0), &anns);
+
+        // First dash covers x 10..18 (radius 1 -> 9..19) -> painted; the gap
+        // 19..22 stays black.
+        assert_eq!(*img.get_pixel(14, 30), Rgba([255, 59, 48, 255]));
+        assert_eq!(*img.get_pixel(20, 30), Rgba([0, 0, 0, 255]));
+        // Second dash starts at 23.
+        assert_eq!(*img.get_pixel(26, 30), Rgba([255, 59, 48, 255]));
+        // Arrowhead near the tip (150, 30) is filled.
+        assert_eq!(*img.get_pixel(146, 30), Rgba([255, 59, 48, 255]));
     }
 }

@@ -8,7 +8,7 @@ use crate::model::{Annotation, MosaicKind, MosaicRegion, OcrLine, Preset, Pt, Re
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::state::CaptureOverlayState;
-use crate::ui::canvas::{paint_annotation, paint_scrim_and_selection, rgba_to_render_image};
+use crate::ui::canvas::{paint_annotation, paint_scrim_and_selection, parse_hex_color, rgba_to_render_image};
 use crate::ui::capture_toolbar::{ToolbarAction, render_capture_toolbar};
 use gpui_kit::base::ElementExt;
 use gpui_kit::*;
@@ -440,7 +440,45 @@ impl Render for CaptureOverlayView {
             .size_full(),
         );
 
-        // 4. Floating toolbar (frozen/hidden while actively dragging or drawing)
+        // 3b. Step badges: circle + number as GPUI divs, matching the exported
+        // 5x7 bitmap badge (canvas.rs no longer paints a bare circle for Step).
+        let mut step_badges: Vec<Annotation> = self
+            .state
+            .annotations
+            .iter()
+            .filter(|a| a.tool == Tool::Step)
+            .cloned()
+            .collect();
+        if let Some(d) = &self.state.draft {
+            if d.tool == Tool::Step {
+                step_badges.push(d.clone());
+            }
+        }
+        for ann in step_badges {
+            let Some(p) = ann.points.first() else { continue };
+            let cx_px = p.x * sx;
+            let cy_px = p.y * sy;
+            let badge = div()
+                .absolute()
+                .left(px(cx_px - 13.0))
+                .top(px(cy_px - 13.0))
+                .w(px(26.0))
+                .h(px(26.0))
+                .rounded_full()
+                .bg(parse_hex_color(&ann.color, 1.0))
+                .border_2()
+                .border_color(hsla(0.0, 0.0, 1.0, 1.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                .child(SharedString::from(ann.step.unwrap_or(1).to_string()));
+            root = root.child(badge);
+        }
+
+        // 4. Floating toolbar (frozen/hidden while actively drawing)
         if let Some(sel) = self.state.selection {
             if !self.state.toolbar_frozen {
                 let win_w = self.canvas_bounds.map(|b| f32::from(b.size.width)).unwrap_or(1600.0);
@@ -493,6 +531,8 @@ impl Render for CaptureOverlayView {
                 .border_color(hsla(0.58, 0.85, 0.6, 0.5))
                 .text_sm()
                 .text_color(hsla(0.0, 0.0, 0.95, 1.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(msg.clone());
             if has_text {
                 banner = banner.child(

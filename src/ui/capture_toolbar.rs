@@ -63,7 +63,12 @@ pub fn render_capture_toolbar(
         .bg(hsla(0.0, 0.0, 0.1, 0.94))
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.16))
-        .shadow_lg();
+        .shadow_lg()
+        // The overlay root listens for mouse-down to start a selection or a
+        // draft; a press on the toolbar must not bubble there, or the toolbar
+        // freezes/hides before the button's click fires.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
 
     for (tool, label) in tools {
         let cb = on_action.clone();
