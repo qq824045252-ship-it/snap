@@ -14,6 +14,33 @@ use gpui_kit::base::ElementExt;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set while a save dialog is open after the overlay window closed: the app
+/// must stay alive until the dialog returns and the file is written.
+static PENDING_SAVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a save dialog is still pending (main.rs keeps the app alive).
+pub fn pending_save() -> bool {
+    PENDING_SAVE.load(Ordering::SeqCst)
+}
+
+fn set_pending_save(value: bool) {
+    PENDING_SAVE.store(value, Ordering::SeqCst);
+}
+
+/// One of the 8 selection resize handles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeHandle {
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+}
 
 pub struct CaptureOverlayView {
     frame: Arc<Frame>,
@@ -28,6 +55,8 @@ pub struct CaptureOverlayView {
     ocr_lines: Vec<OcrLine>,
     ocr_busy: bool,
     ocr_message: Option<String>,
+    /// Active selection resize: which handle and the rect it started from.
+    resize: Option<(ResizeHandle, Rect)>,
     focus_handle: FocusHandle,
     _key_intercept: Subscription,
 }
@@ -55,6 +84,7 @@ impl CaptureOverlayView {
             ocr_lines: Vec::new(),
             ocr_busy: false,
             ocr_message: None,
+            resize: None,
             focus_handle: cx.focus_handle(),
             _key_intercept: key_intercept,
         }
@@ -79,12 +109,87 @@ impl CaptureOverlayView {
         Pt::new((lx / sx).clamp(0.0, self.frame.width as f32), (ly / sy).clamp(0.0, self.frame.height as f32))
     }
 
+    /// The 8 handle positions of `sel` in image coordinates.
+    fn handle_positions(sel: Rect) -> [(ResizeHandle, Pt); 8] {
+        let cx = sel.x + sel.width * 0.5;
+        let cy = sel.y + sel.height * 0.5;
+        let right = sel.x + sel.width;
+        let bottom = sel.y + sel.height;
+        [
+            (ResizeHandle::NW, Pt::new(sel.x, sel.y)),
+            (ResizeHandle::N, Pt::new(cx, sel.y)),
+            (ResizeHandle::NE, Pt::new(right, sel.y)),
+            (ResizeHandle::E, Pt::new(right, cy)),
+            (ResizeHandle::SE, Pt::new(right, bottom)),
+            (ResizeHandle::S, Pt::new(cx, bottom)),
+            (ResizeHandle::SW, Pt::new(sel.x, bottom)),
+            (ResizeHandle::W, Pt::new(sel.x, cy)),
+        ]
+    }
+
+    /// Which resize handle (if any) is under `pt`; tolerance is 8 logical px.
+    fn hit_resize_handle(&self, sel: Rect, pt: Pt) -> Option<ResizeHandle> {
+        let (sx, sy) = self.scales();
+        let tol_x = 8.0 / sx.max(0.01);
+        let tol_y = 8.0 / sy.max(0.01);
+        Self::handle_positions(sel).into_iter().find_map(|(handle, pos)| {
+            if (pt.x - pos.x).abs() <= tol_x && (pt.y - pos.y).abs() <= tol_y {
+                Some(handle)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn apply_resize(&mut self, handle: ResizeHandle, start: Rect, pt: Pt) {
+        let mut left = start.x;
+        let mut top = start.y;
+        let mut right = start.x + start.width;
+        let mut bottom = start.y + start.height;
+        match handle {
+            ResizeHandle::N => top = pt.y,
+            ResizeHandle::S => bottom = pt.y,
+            ResizeHandle::E => right = pt.x,
+            ResizeHandle::W => left = pt.x,
+            ResizeHandle::NE => {
+                top = pt.y;
+                right = pt.x;
+            }
+            ResizeHandle::NW => {
+                top = pt.y;
+                left = pt.x;
+            }
+            ResizeHandle::SE => {
+                bottom = pt.y;
+                right = pt.x;
+            }
+            ResizeHandle::SW => {
+                bottom = pt.y;
+                left = pt.x;
+            }
+        }
+        let x = left.min(right).clamp(0.0, self.frame.width as f32);
+        let y = top.min(bottom).clamp(0.0, self.frame.height as f32);
+        let w = (right - left).abs().min(self.frame.width as f32 - x).max(1.0);
+        let h = (bottom - top).abs().min(self.frame.height as f32 - y).max(1.0);
+        self.state.selection = Some(Rect::new(x, y, w, h));
+    }
+
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let pt = self.to_image_point(event.position);
         if self.state.selection.is_none() {
             self.state.begin_selection(pt);
             cx.notify();
             return;
+        }
+        // A press on one of the 8 selection handles resizes the selection
+        // instead of starting an annotation.
+        if let Some(sel) = self.state.selection {
+            if let Some(handle) = self.hit_resize_handle(sel, pt) {
+                self.resize = Some((handle, sel));
+                cx.notify();
+                return;
+            }
         }
         let id = format!("ann-{}", self.next_ann_id);
         self.next_ann_id += 1;
@@ -113,6 +218,11 @@ impl CaptureOverlayView {
 
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let pt = self.to_image_point(event.position);
+        if let Some((handle, start)) = self.resize {
+            self.apply_resize(handle, start, pt);
+            cx.notify();
+            return;
+        }
         if self.state.drag_origin.is_some() {
             if self.state.update_selection(pt) {
                 cx.notify();
@@ -131,6 +241,10 @@ impl CaptureOverlayView {
     }
 
     fn handle_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.resize.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.state.drag_origin.is_some() {
             self.state.end_selection();
             if let Some(sel) = self.state.selection {
@@ -228,19 +342,34 @@ impl CaptureOverlayView {
         window.remove_window();
     }
 
-    fn save_and_close(&mut self, window: &mut Window) {
+    fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(png) = self.render_cropped_png() else {
             return;
         };
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name("screenshot.png")
-            .add_filter("PNG", &["png"])
-            .save_file()
-        {
-            let _ = std::fs::write(path, png);
-            capture::release();
-            window.remove_window();
-        }
+        // The overlay is a Layer::Overlay surface above every normal window:
+        // a file dialog opened while it is up would sit behind it and never be
+        // reachable. Close the overlay first, keep the app alive with
+        // PENDING_SAVE, then run the dialog off the UI thread.
+        capture::release();
+        set_pending_save(true);
+        window.remove_window();
+        cx.spawn(async move |_view, cx| {
+            let path = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::FileDialog::new()
+                        .set_file_name("screenshot.png")
+                        .add_filter("PNG", &["png"])
+                        .save_file()
+                })
+                .await;
+            if let Some(path) = path {
+                let _ = std::fs::write(path, png);
+            }
+            set_pending_save(false);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
     }
 
     fn run_ocr(&mut self, cx: &mut Context<Self>) {
@@ -311,7 +440,7 @@ impl CaptureOverlayView {
                 self.run_ocr(cx);
             }
             ToolbarAction::Save => {
-                self.save_and_close(window);
+                self.save_and_close(window, cx);
             }
             ToolbarAction::CopySelection => {
                 self.copy_and_close(window);
@@ -352,7 +481,7 @@ impl CaptureOverlayView {
             "2" => { self.stroke_width = 4.0; cx.notify(); }
             "3" => { self.stroke_width = 7.0; cx.notify(); }
             "o" => self.run_ocr(cx),
-            "s" => self.save_and_close(window),
+            "s" => self.save_and_close(window, cx),
             _ => {}
         }
     }

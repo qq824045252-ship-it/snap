@@ -25,7 +25,7 @@ fn main() {
         .run(move |cx| {
             init(cx);
             cx.on_window_closed(|cx, _window_id| {
-                if cx.windows().is_empty() {
+                if cx.windows().is_empty() && !nshsnap::ui::capture_overlay::pending_save() {
                     cx.quit();
                 }
             })

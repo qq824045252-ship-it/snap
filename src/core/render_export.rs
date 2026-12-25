@@ -307,7 +307,11 @@ fn draw_step_badge(img: &mut RgbaImage, center: Pt, step: u32, color: Rgba<u8>, 
     draw_disc(img, center, 11.0 * ui_scale, color);
 
     let text = step.to_string();
-    let scale = (2.0 * ui_scale).round().max(2.0) as i32;
+    // Two-digit numbers need a smaller glyph so they stay inside the disc:
+    // at 2x, scale 4 gives 44px wide text in a 44px inner disc; 1.4 -> 3
+    // gives 33px, leaving a clean margin.
+    let factor = if text.len() > 1 { 1.4 } else { 2.0 };
+    let scale = (factor * ui_scale).round().max(2.0) as i32;
     let glyph_w = 5 * scale;
     let gap = scale;
     let total_w = (text.len() as i32) * glyph_w + (text.len().saturating_sub(1) as i32) * gap;
@@ -425,6 +429,32 @@ mod tests {
         assert_eq!(*img.get_pixel(84, 60), Rgba([255, 255, 255, 255]));
         // 28px from center: outside the badge, still black.
         assert_eq!(*img.get_pixel(88, 60), Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn export_two_digit_step_fits_inside_disc() {
+        let mut img = RgbaImage::from_pixel(120, 120, Rgba([0, 0, 0, 255]));
+        let anns = vec![Annotation {
+            id: "s10".into(),
+            tool: Tool::Step,
+            color: "#34c759".into(),
+            width: 3.0,
+            points: vec![Pt::new(60.0, 60.0)],
+            text: None,
+            step: Some(10),
+            preset: None,
+        }];
+        composite_annotations(&mut img, Rect::new(0.0, 0.0, 120.0, 120.0), &anns, 2.0);
+        // Two digits at 2x: scale 3 -> 33px wide, inside the 44px green disc.
+        // Text spans x 44..77; the left edge (44, 60) is inside the disc and
+        // outside the glyphs' leftmost column, so it stays green, while the
+        // glyph area has white pixels and the far edge (80, 60) is green.
+        assert_eq!(*img.get_pixel(44, 60), Rgba([52, 199, 89, 255]));
+        assert_eq!(*img.get_pixel(80, 60), Rgba([52, 199, 89, 255]));
+        let white_pixels = (44..77)
+            .filter(|&x| *img.get_pixel(x, 60) == Rgba([255, 255, 255, 255]))
+            .count();
+        assert!(white_pixels > 0, "two-digit badge should draw white glyph pixels");
     }
 
     #[test]

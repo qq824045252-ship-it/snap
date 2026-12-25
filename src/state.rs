@@ -124,6 +124,11 @@ impl CaptureOverlayState {
     pub fn commit_draft(&mut self) -> Option<Annotation> {
         self.toolbar_frozen = false;
         let finished = self.draft.take()?;
+        // A plain click (or a sub-2px drag) with a two-point tool is not a
+        // mark: drop it instead of pushing an empty step onto the undo stack.
+        if is_degenerate(&finished) {
+            return None;
+        }
         self.undo_stack.push(self.annotations.clone());
         self.redo_stack.clear();
         if finished.tool == Tool::Step {
@@ -147,6 +152,31 @@ impl CaptureOverlayState {
         };
         self.undo_stack.push(std::mem::replace(&mut self.annotations, next));
         true
+    }
+}
+
+/// Whether a two-point draft is too small to be a real mark.
+fn is_degenerate(ann: &Annotation) -> bool {
+    match ann.tool {
+        Tool::Arrow | Tool::Mosaic => {
+            let Some(first) = ann.points.first() else {
+                return true;
+            };
+            let Some(last) = ann.points.last() else {
+                return true;
+            };
+            (last.x - first.x).hypot(last.y - first.y) < 2.0
+        }
+        Tool::Rect | Tool::Ellipse => {
+            let Some(first) = ann.points.first() else {
+                return true;
+            };
+            let Some(last) = ann.points.last() else {
+                return true;
+            };
+            (last.x - first.x).abs() < 2.0 && (last.y - first.y).abs() < 2.0
+        }
+        _ => false,
     }
 }
 
@@ -276,5 +306,24 @@ mod tests {
         assert!(overlay.annotations.is_empty());
         assert!(overlay.redo());
         assert_eq!(overlay.annotations.len(), 1);
+    }
+
+    #[test]
+    fn degenerate_click_does_not_pollute_undo_stack() {
+        let mut overlay = CaptureOverlayState::new(sample_session());
+        overlay.begin_draft(Annotation {
+            id: "click-1".into(),
+            tool: Tool::Arrow,
+            color: "#ff3b30".into(),
+            width: 4.0,
+            points: vec![Pt::new(50.0, 50.0), Pt::new(50.5, 50.5)],
+            text: None,
+            step: None,
+            preset: None,
+        });
+        assert!(overlay.commit_draft().is_none());
+        assert!(overlay.annotations.is_empty());
+        assert!(overlay.undo_stack.is_empty());
+        assert!(!overlay.toolbar_frozen);
     }
 }
