@@ -311,7 +311,7 @@ fn draw_step_badge(img: &mut RgbaImage, center: Pt, step: u32, color: Rgba<u8>, 
     // at 2x, scale 4 gives 44px wide text in a 44px inner disc; 1.4 -> 3
     // gives 33px, leaving a clean margin.
     let factor = if text.len() > 1 { 1.4 } else { 2.0 };
-    let scale = (factor * ui_scale).round().max(2.0) as i32;
+    let scale = (factor * ui_scale).round().max(1.0) as i32;
     let glyph_w = 5 * scale;
     let gap = scale;
     let total_w = (text.len() as i32) * glyph_w + (text.len().saturating_sub(1) as i32) * gap;
@@ -455,6 +455,29 @@ mod tests {
             .filter(|&x| *img.get_pixel(x, 60) == Rgba([255, 255, 255, 255]))
             .count();
         assert!(white_pixels > 0, "two-digit badge should draw white glyph pixels");
+    }
+
+    #[test]
+    fn export_two_digit_step_fits_at_one_x_too() {
+        let mut img = RgbaImage::from_pixel(80, 80, Rgba([0, 0, 0, 255]));
+        let anns = vec![Annotation {
+            id: "s10-1x".into(),
+            tool: Tool::Step,
+            color: "#34c759".into(),
+            width: 3.0,
+            points: vec![Pt::new(40.0, 40.0)],
+            text: None,
+            step: Some(10),
+            preset: None,
+        }];
+        composite_annotations(&mut img, Rect::new(0.0, 0.0, 80.0, 80.0), &anns, 1.0);
+        // 1x: inner disc radius 11, two digits at scale 1 -> 11px wide (35..46).
+        // The disc edge at (40+9, 40) is green, and glyph pixels are white.
+        assert_eq!(*img.get_pixel(49, 40), Rgba([52, 199, 89, 255]));
+        let white_pixels = (35..46)
+            .filter(|&x| *img.get_pixel(x, 40) == Rgba([255, 255, 255, 255]))
+            .count();
+        assert!(white_pixels > 0, "1x two-digit badge should draw white glyph pixels");
     }
 
     #[test]

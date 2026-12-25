@@ -187,6 +187,9 @@ impl CaptureOverlayView {
         if let Some(sel) = self.state.selection {
             if let Some(handle) = self.hit_resize_handle(sel, pt) {
                 self.resize = Some((handle, sel));
+                self.state.toolbar_frozen = true;
+                self.ocr_lines.clear();
+                self.ocr_message = None;
                 cx.notify();
                 return;
             }
@@ -242,6 +245,7 @@ impl CaptureOverlayView {
 
     fn handle_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.resize.take().is_some() {
+            self.state.toolbar_frozen = false;
             cx.notify();
             return;
         }
@@ -367,7 +371,11 @@ impl CaptureOverlayView {
                 let _ = std::fs::write(path, png);
             }
             set_pending_save(false);
-            cx.update(|cx| cx.quit());
+            let _ = cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            });
         })
         .detach();
     }
