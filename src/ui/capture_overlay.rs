@@ -48,7 +48,7 @@ impl CaptureOverlayView {
             state,
             active_tool: Tool::Arrow,
             active_color: "#ff3b30".to_owned(),
-            stroke_width: 3.0,
+            stroke_width: 4.0,
             next_ann_id: 1,
             canvas_bounds: None,
             fx_patches: HashMap::new(),
@@ -195,7 +195,12 @@ impl CaptureOverlayView {
     fn render_cropped_png(&self) -> Result<Vec<u8>, String> {
         let area = self.active_crop_area();
         let mut cropped = capture::crop_rect(&self.frame, area);
-        render_export::composite_annotations(&mut cropped, area, &self.state.annotations);
+        // The overlay draws in logical pixels; the frame is in physical pixels.
+        // 1/sx is the display scale (2.0 on a 2x screen), so fixed-size UI marks
+        // like the step badge export at the size they were previewed.
+        let (sx, _) = self.scales();
+        let ui_scale = if sx > 0.0 { 1.0 / sx } else { 1.0 };
+        render_export::composite_annotations(&mut cropped, area, &self.state.annotations, ui_scale);
         capture::encode_png(&cropped)
     }
 

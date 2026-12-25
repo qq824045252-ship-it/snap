@@ -9,7 +9,12 @@ use std::f32::consts::TAU;
 
 /// Composite all annotations (mosaics/blur first, highlights next, crisp vector
 /// annotations on top) onto `cropped` whose top-left corresponds to `(area.x, area.y)`.
-pub fn composite_annotations(cropped: &mut RgbaImage, area: Rect, annotations: &[Annotation]) {
+pub fn composite_annotations(
+    cropped: &mut RgbaImage,
+    area: Rect,
+    annotations: &[Annotation],
+    ui_scale: f32,
+) {
     // 1. Pixel-level mosaic/blur regions in crop-local coordinates
     let mut regions = mosaic_regions(annotations);
     for r in &mut regions {
@@ -21,19 +26,19 @@ pub fn composite_annotations(cropped: &mut RgbaImage, area: Rect, annotations: &
     // 2. Translucent highlights under solid strokes
     for ann in annotations {
         if ann.tool == Tool::Highlight {
-            rasterize_annotation(cropped, area, ann);
+            rasterize_annotation(cropped, area, ann, ui_scale);
         }
     }
 
     // 3. Solid vector annotations & step badges on top
     for ann in annotations {
         if !matches!(ann.tool, Tool::Mosaic | Tool::Highlight) {
-            rasterize_annotation(cropped, area, ann);
+            rasterize_annotation(cropped, area, ann, ui_scale);
         }
     }
 }
 
-fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation) {
+fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation, ui_scale: f32) {
     if ann.points.is_empty() {
         return;
     }
@@ -107,7 +112,7 @@ fn rasterize_annotation(img: &mut RgbaImage, area: Rect, ann: &Annotation) {
         Tool::Step => {
             let p = to_local(ann.points[0]);
             let num = ann.step.unwrap_or(1);
-            draw_step_badge(img, p, num, color);
+            draw_step_badge(img, p, num, color, ui_scale);
         }
         Tool::Mosaic | Tool::Text => {}
     }
@@ -292,13 +297,17 @@ fn draw_ellipse_outline(img: &mut RgbaImage, rect: Rect, radius: f32, color: Rgb
     }
 }
 
-fn draw_step_badge(img: &mut RgbaImage, center: Pt, step: u32, color: Rgba<u8>) {
+fn draw_step_badge(img: &mut RgbaImage, center: Pt, step: u32, color: Rgba<u8>, ui_scale: f32) {
     let white = Rgba([255, 255, 255, 255]);
-    draw_disc(img, center, 14.0, white);
-    draw_disc(img, center, 12.0, color);
+    // The preview badge is a 26x26 logical-pixel div with a 2px white border:
+    // outer radius 13, inner 11. Scale to physical pixels so a 2x screen gets
+    // the same 52x52 badge the overlay showed.
+    let ui_scale = ui_scale.clamp(1.0, 4.0);
+    draw_disc(img, center, 13.0 * ui_scale, white);
+    draw_disc(img, center, 11.0 * ui_scale, color);
 
     let text = step.to_string();
-    let scale = 2i32;
+    let scale = (2.0 * ui_scale).round().max(2.0) as i32;
     let glyph_w = 5 * scale;
     let gap = scale;
     let total_w = (text.len() as i32) * glyph_w + (text.len().saturating_sub(1) as i32) * gap;
@@ -367,7 +376,7 @@ mod tests {
                 preset: None,
             },
         ];
-        composite_annotations(&mut img, Rect::new(10.0, 10.0, 120.0, 120.0), &anns);
+        composite_annotations(&mut img, Rect::new(10.0, 10.0, 120.0, 120.0), &anns, 1.0);
 
         // Arrow midpoint in crop-local coords: (45, 20)
         assert_eq!(*img.get_pixel(45, 20), Rgba([255, 59, 48, 255]));
@@ -388,11 +397,34 @@ mod tests {
             step: Some(1),
             preset: None,
         }];
-        composite_annotations(&mut img, Rect::new(0.0, 0.0, 80.0, 80.0), &anns);
+        composite_annotations(&mut img, Rect::new(0.0, 0.0, 80.0, 80.0), &anns, 1.0);
 
         // Center pixel of digit '1' should be white, outer badge ring green
         assert_eq!(*img.get_pixel(40, 40), Rgba([255, 255, 255, 255]));
         assert_eq!(*img.get_pixel(50, 40), Rgba([52, 199, 89, 255]));
+    }
+
+    #[test]
+    fn export_step_badge_scales_with_ui_scale() {
+        let mut img = RgbaImage::from_pixel(120, 120, Rgba([0, 0, 0, 255]));
+        let anns = vec![Annotation {
+            id: "s2".into(),
+            tool: Tool::Step,
+            color: "#34c759".into(),
+            width: 3.0,
+            points: vec![Pt::new(60.0, 60.0)],
+            text: None,
+            step: Some(1),
+            preset: None,
+        }];
+        // 2x screen: outer white ring radius 26, inner green disc radius 22.
+        composite_annotations(&mut img, Rect::new(0.0, 0.0, 120.0, 120.0), &anns, 2.0);
+        // 20px from center: inside the green disc.
+        assert_eq!(*img.get_pixel(80, 60), Rgba([52, 199, 89, 255]));
+        // 24px from center: in the white border ring.
+        assert_eq!(*img.get_pixel(84, 60), Rgba([255, 255, 255, 255]));
+        // 28px from center: outside the badge, still black.
+        assert_eq!(*img.get_pixel(88, 60), Rgba([0, 0, 0, 255]));
     }
 
     #[test]
@@ -408,7 +440,7 @@ mod tests {
             step: None,
             preset: Some(Preset::DashedArrow),
         }];
-        composite_annotations(&mut img, Rect::new(0.0, 0.0, 160.0, 60.0), &anns);
+        composite_annotations(&mut img, Rect::new(0.0, 0.0, 160.0, 60.0), &anns, 1.0);
 
         // First dash covers x 10..18 (radius 1 -> 9..19) -> painted; the gap
         // 19..22 stays black.
