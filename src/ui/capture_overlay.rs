@@ -3,8 +3,10 @@
 
 use crate::core::capture::{self, Frame};
 use crate::core::geometry::{clamp_rect, mosaic_regions};
-use crate::core::{clipboard, image_fx};
-use crate::model::{Annotation, MosaicKind, MosaicRegion, Preset, Pt, Rect, Tool};
+use crate::core::{clipboard, image_fx, ocr};
+use crate::model::{Annotation, MosaicKind, MosaicRegion, OcrLine, Preset, Pt, Rect, Tool};
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::state::CaptureOverlayState;
 use crate::ui::canvas::{paint_annotation, paint_scrim_and_selection, rgba_to_render_image};
 use crate::ui::capture_toolbar::{ToolbarAction, render_capture_toolbar};
@@ -23,13 +25,23 @@ pub struct CaptureOverlayView {
     next_ann_id: u64,
     canvas_bounds: Option<Bounds<Pixels>>,
     fx_patches: HashMap<String, (Rect, Arc<RenderImage>)>,
+    ocr_lines: Vec<OcrLine>,
+    ocr_busy: bool,
+    ocr_message: Option<String>,
     focus_handle: FocusHandle,
+    _key_intercept: Subscription,
 }
 
 impl CaptureOverlayView {
     pub fn new(frame: Arc<Frame>, cx: &mut Context<Self>) -> Self {
         let backdrop = rgba_to_render_image(&frame.rgba);
         let state = CaptureOverlayState::new(frame.session());
+        let key_intercept = cx.intercept_keystrokes(|event, window, _cx| {
+            if event.keystroke.key.as_str() == "escape" {
+                capture::release();
+                window.remove_window();
+            }
+        });
         Self {
             frame,
             backdrop,
@@ -40,7 +52,11 @@ impl CaptureOverlayView {
             next_ann_id: 1,
             canvas_bounds: None,
             fx_patches: HashMap::new(),
+            ocr_lines: Vec::new(),
+            ocr_busy: false,
+            ocr_message: None,
             focus_handle: cx.focus_handle(),
+            _key_intercept: key_intercept,
         }
     }
 
@@ -168,12 +184,16 @@ impl CaptureOverlayView {
         .detach();
     }
 
-    fn copy_and_close(&mut self, window: &mut Window) {
+    fn active_crop_area(&self) -> Rect {
         let target = self
             .state
             .selection
             .unwrap_or_else(|| Rect::new(0.0, 0.0, self.frame.width as f32, self.frame.height as f32));
-        let area = clamp_rect(target, self.frame.width, self.frame.height);
+        clamp_rect(target, self.frame.width, self.frame.height)
+    }
+
+    fn render_cropped_png(&self) -> Result<Vec<u8>, String> {
+        let area = self.active_crop_area();
         let mut cropped = capture::crop_rect(&self.frame, area);
 
         // Apply pixel mosaics in crop-local coordinates
@@ -183,12 +203,70 @@ impl CaptureOverlayView {
             r.rect.y -= area.y;
         }
         image_fx::apply_regions(&mut cropped, &regions);
+        capture::encode_png(&cropped)
+    }
 
-        if let Ok(png) = capture::encode_png(&cropped) {
+    fn copy_and_close(&mut self, window: &mut Window) {
+        if let Ok(png) = self.render_cropped_png() {
             let _ = clipboard::write_png_bytes(&png);
         }
         capture::release();
         window.remove_window();
+    }
+
+    fn save_and_close(&mut self, window: &mut Window) {
+        let Ok(png) = self.render_cropped_png() else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("screenshot.png")
+            .add_filter("PNG", &["png"])
+            .save_file()
+        {
+            let _ = std::fs::write(path, png);
+            capture::release();
+            window.remove_window();
+        }
+    }
+
+    fn run_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.ocr_busy {
+            return;
+        }
+        let area = self.active_crop_area();
+        let frame = Arc::clone(&self.frame);
+        self.ocr_busy = true;
+        self.ocr_message = Some("正在离线识别文字...".to_owned());
+        cx.notify();
+
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { ocr::recognize_region(&frame.rgba, area) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.ocr_busy = false;
+                match result {
+                    Ok(lines) => {
+                        if lines.is_empty() {
+                            this.ocr_lines.clear();
+                            this.ocr_message = Some("未识别到文字".to_owned());
+                        } else {
+                            let text = ocr::join_lines(&lines);
+                            let _ = clipboard::write_text(&text);
+                            this.ocr_message = Some(format!("已识别 {} 行并复制到剪贴板", lines.len()));
+                            this.ocr_lines = lines;
+                        }
+                    }
+                    Err(err) => {
+                        this.ocr_lines.clear();
+                        this.ocr_message = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn handle_toolbar_action(&mut self, action: ToolbarAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -206,6 +284,12 @@ impl CaptureOverlayView {
                 if self.state.redo() {
                     cx.notify();
                 }
+            }
+            ToolbarAction::Ocr => {
+                self.run_ocr(cx);
+            }
+            ToolbarAction::Save => {
+                self.save_and_close(window);
             }
             ToolbarAction::CopySelection => {
                 self.copy_and_close(window);
@@ -242,6 +326,8 @@ impl CaptureOverlayView {
             "m" => { self.active_tool = Tool::Mosaic; cx.notify(); }
             "n" => { self.active_tool = Tool::Step; cx.notify(); }
             "d" => { self.active_tool = Tool::Dot; cx.notify(); }
+            "o" => self.run_ocr(cx),
+            "s" => self.save_and_close(window),
             _ => {}
         }
     }
@@ -250,6 +336,7 @@ impl CaptureOverlayView {
 impl Render for CaptureOverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focus_handle.is_focused(window) {
+            window.activate_window();
             window.focus(&self.focus_handle, cx);
         }
 
@@ -263,6 +350,7 @@ impl Render for CaptureOverlayView {
         let is_selection = self.state.selection.is_some();
         let annotations = self.state.annotations.clone();
         let draft = self.state.draft.clone();
+        let ocr_lines = self.ocr_lines.clone();
         let view_entity = cx.entity().clone();
 
         let mut root = div()
@@ -311,6 +399,20 @@ impl Render for CaptureOverlayView {
                         paint_annotation(d, bounds.origin, sx, sy, window);
                     }
                     paint_scrim_and_selection(bounds, hole, is_selection, sx, sy, window);
+                    for line in &ocr_lines {
+                        let box_bounds = Bounds::new(
+                            point(bounds.origin.x + px(line.x * sx), bounds.origin.y + px(line.y * sy)),
+                            size(px(line.width * sx), px(line.height * sy)),
+                        );
+                        window.paint_quad(quad(
+                            box_bounds,
+                            Corners::all(px(2.0)),
+                            hsla(0.58, 0.9, 0.55, 0.18),
+                            Edges::all(px(1.0)),
+                            hsla(0.58, 0.9, 0.6, 0.85),
+                            BorderStyle::Solid,
+                        ));
+                    }
                 },
             )
             .absolute()
@@ -327,6 +429,7 @@ impl Render for CaptureOverlayView {
                     self.active_tool,
                     !self.state.undo_stack.is_empty(),
                     !self.state.redo_stack.is_empty(),
+                    self.ocr_busy,
                     tx,
                     ty,
                     move |action, window, cx| {
@@ -336,6 +439,45 @@ impl Render for CaptureOverlayView {
                     },
                 ));
             }
+        }
+
+        // 5. Compact OCR status / copy banner above selection
+        if let Some(msg) = &self.ocr_message {
+            let banner_x = hole.map(|h| (h.x * sx).max(8.0)).unwrap_or(16.0);
+            let banner_y = hole.map(|h| (h.y * sy - 38.0).max(8.0)).unwrap_or(16.0);
+            let has_text = !self.ocr_lines.is_empty();
+            let text_to_copy = ocr::join_lines(&self.ocr_lines);
+            let mut banner = div()
+                .absolute()
+                .left(px(banner_x))
+                .top(px(banner_y))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(hsla(0.0, 0.0, 0.1, 0.92))
+                .border_1()
+                .border_color(hsla(0.58, 0.85, 0.6, 0.5))
+                .text_sm()
+                .text_color(hsla(0.0, 0.0, 0.95, 1.0))
+                .child(msg.clone());
+            if has_text {
+                banner = banner.child(
+                    Button::new("ocr-copy-close")
+                        .label("复制文字并关闭")
+                        .small()
+                        .primary()
+                        .on_click(move |_, window, _| {
+                            let _ = clipboard::write_text(&text_to_copy);
+                            capture::release();
+                            window.remove_window();
+                        }),
+                );
+            }
+            root = root.child(banner);
         }
 
         root

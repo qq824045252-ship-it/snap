@@ -2,6 +2,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod geometry;
 pub mod image_fx;
+pub mod ocr;
 #[cfg(target_os = "linux")]
 pub mod window_linux;
 

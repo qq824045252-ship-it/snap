@@ -1,9 +1,9 @@
 //! Floating GPUI Kit toolbar anchored to the active capture selection.
 
 use crate::model::Tool;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::Sizable;
 use gpui_kit::base::Disableable;
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 
 #[derive(Clone, Copy)]
@@ -11,6 +11,8 @@ pub enum ToolbarAction {
     SelectTool(Tool),
     Undo,
     Redo,
+    Ocr,
+    Save,
     CopySelection,
     Close,
 }
@@ -19,6 +21,7 @@ pub fn render_capture_toolbar(
     active_tool: Tool,
     can_undo: bool,
     can_redo: bool,
+    ocr_busy: bool,
     x: f32,
     y: f32,
     on_action: impl Fn(ToolbarAction, &mut Window, &mut App) + Clone + 'static,
@@ -65,6 +68,8 @@ pub fn render_capture_toolbar(
 
     let cb_undo = on_action.clone();
     let cb_redo = on_action.clone();
+    let cb_ocr = on_action.clone();
+    let cb_save = on_action.clone();
     let cb_copy = on_action.clone();
     let cb_close = on_action;
 
@@ -83,6 +88,21 @@ pub fn render_capture_toolbar(
             .ghost()
             .disabled(!can_redo)
             .on_click(move |_, window, cx| cb_redo(ToolbarAction::Redo, window, cx)),
+    )
+    .child(
+        Button::new("capture-ocr")
+            .label(if ocr_busy { "识别中..." } else { "OCR" })
+            .small()
+            .ghost()
+            .disabled(ocr_busy)
+            .on_click(move |_, window, cx| cb_ocr(ToolbarAction::Ocr, window, cx)),
+    )
+    .child(
+        Button::new("capture-save")
+            .label("保存")
+            .small()
+            .ghost()
+            .on_click(move |_, window, cx| cb_save(ToolbarAction::Save, window, cx)),
     )
     .child(
         Button::new("capture-copy")

@@ -193,3 +193,95 @@ pub fn write_png_bytes(_png: &[u8]) -> Result<(), String> {
 pub fn has_image() -> bool {
     false
 }
+
+#[cfg(target_os = "linux")]
+pub fn write_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let (program, args): (&str, &[&str]) = if on_wayland {
+        ("wl-copy", &[])
+    } else {
+        ("xclip", &["-selection", "clipboard", "-i"])
+    };
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("无法启动 {program}：{e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("写入 {program} 失败：{e}"))?;
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 {program} 退出失败：{e}"))?;
+    if !status.success() {
+        return Err(format!("{program} 退出异常：{status}"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn write_text(text: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    let mut utf16: Vec<u16> = text.encode_utf16().collect();
+    utf16.push(0);
+    let byte_len = utf16.len() * 2;
+
+    for attempt in 0..20u64 {
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(10 + attempt));
+                continue;
+            }
+            let ok = if EmptyClipboard().is_ok() {
+                match GlobalAlloc(GMEM_MOVEABLE, byte_len) {
+                    Ok(mem) => {
+                        let ptr = GlobalLock(mem) as *mut u16;
+                        if ptr.is_null() {
+                            let _ = GlobalFree(Some(mem));
+                            false
+                        } else {
+                            std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
+                            let _ = GlobalUnlock(mem);
+                            if SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(mem.0))).is_ok() {
+                                true
+                            } else {
+                                let _ = GlobalFree(Some(mem));
+                                false
+                            }
+                        }
+                    }
+                    Err(_) => false,
+                }
+            } else {
+                false
+            };
+            let _ = CloseClipboard();
+            if ok {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10 + attempt));
+    }
+    Err("剪贴板被其他程序占用，写入文本失败".to_owned())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn write_text(_text: &str) -> Result<(), String> {
+    Err("剪贴板文本写入仅支持 Linux / Windows".to_owned())
+}
