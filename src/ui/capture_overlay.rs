@@ -2,8 +2,8 @@
 //! borderless topmost fullscreen window on Windows).
 
 use crate::core::capture::{self, Frame};
-use crate::core::geometry::{clamp_rect, mosaic_regions};
-use crate::core::{clipboard, image_fx, ocr};
+use crate::core::geometry::clamp_rect;
+use crate::core::{clipboard, image_fx, ocr, render_export};
 use crate::model::{Annotation, MosaicKind, MosaicRegion, OcrLine, Preset, Pt, Rect, Tool};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -195,15 +195,24 @@ impl CaptureOverlayView {
     fn render_cropped_png(&self) -> Result<Vec<u8>, String> {
         let area = self.active_crop_area();
         let mut cropped = capture::crop_rect(&self.frame, area);
-
-        // Apply pixel mosaics in crop-local coordinates
-        let mut regions = mosaic_regions(&self.state.annotations);
-        for r in &mut regions {
-            r.rect.x -= area.x;
-            r.rect.y -= area.y;
-        }
-        image_fx::apply_regions(&mut cropped, &regions);
+        render_export::composite_annotations(&mut cropped, area, &self.state.annotations);
         capture::encode_png(&cropped)
+    }
+
+    fn handle_right_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.selection.is_some() {
+            self.state.selection = None;
+            self.state.annotations.clear();
+            self.state.undo_stack.clear();
+            self.state.redo_stack.clear();
+            self.fx_patches.clear();
+            self.ocr_lines.clear();
+            self.ocr_message = None;
+            cx.notify();
+        } else {
+            capture::release();
+            window.remove_window();
+        }
     }
 
     fn copy_and_close(&mut self, window: &mut Window) {
@@ -275,6 +284,14 @@ impl CaptureOverlayView {
                 self.active_tool = tool;
                 cx.notify();
             }
+            ToolbarAction::SelectColor(hex) => {
+                self.active_color = hex;
+                cx.notify();
+            }
+            ToolbarAction::SelectWidth(w) => {
+                self.stroke_width = w;
+                cx.notify();
+            }
             ToolbarAction::Undo => {
                 if self.state.undo() {
                     cx.notify();
@@ -326,6 +343,9 @@ impl CaptureOverlayView {
             "m" => { self.active_tool = Tool::Mosaic; cx.notify(); }
             "n" => { self.active_tool = Tool::Step; cx.notify(); }
             "d" => { self.active_tool = Tool::Dot; cx.notify(); }
+            "1" => { self.stroke_width = 2.0; cx.notify(); }
+            "2" => { self.stroke_width = 4.0; cx.notify(); }
+            "3" => { self.stroke_width = 7.0; cx.notify(); }
             "o" => self.run_ocr(cx),
             "s" => self.save_and_close(window),
             _ => {}
@@ -360,6 +380,7 @@ impl Render for CaptureOverlayView {
             .relative()
             .cursor_crosshair()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_right_click))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -422,11 +443,20 @@ impl Render for CaptureOverlayView {
         // 4. Floating toolbar (frozen/hidden while actively dragging or drawing)
         if let Some(sel) = self.state.selection {
             if !self.state.toolbar_frozen {
-                let tx = (sel.x * sx).max(8.0);
-                let ty = ((sel.y + sel.height) * sy + 10.0).max(8.0);
+                let win_w = self.canvas_bounds.map(|b| f32::from(b.size.width)).unwrap_or(1600.0);
+                let win_h = self.canvas_bounds.map(|b| f32::from(b.size.height)).unwrap_or(1000.0);
+                let tx = (sel.x * sx).clamp(8.0, (win_w - 760.0).max(8.0));
+                let below = (sel.y + sel.height) * sy + 10.0;
+                let ty = if below + 44.0 <= win_h {
+                    below
+                } else {
+                    (sel.y * sy - 46.0).max(8.0)
+                };
                 let entity_for_tb = cx.entity().clone();
                 root = root.child(render_capture_toolbar(
                     self.active_tool,
+                    &self.active_color,
+                    self.stroke_width,
                     !self.state.undo_stack.is_empty(),
                     !self.state.redo_stack.is_empty(),
                     self.ocr_busy,

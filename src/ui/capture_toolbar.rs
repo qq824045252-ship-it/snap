@@ -6,9 +6,11 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ToolbarAction {
     SelectTool(Tool),
+    SelectColor(String),
+    SelectWidth(f32),
     Undo,
     Redo,
     Ocr,
@@ -17,8 +19,19 @@ pub enum ToolbarAction {
     Close,
 }
 
+const SWATCHES: &[(&str, Hsla)] = &[
+    ("#ff3b30", Hsla { h: 0.01, s: 0.95, l: 0.58, a: 1.0 }),
+    ("#ff9500", Hsla { h: 0.10, s: 0.98, l: 0.50, a: 1.0 }),
+    ("#ffcc00", Hsla { h: 0.13, s: 0.98, l: 0.50, a: 1.0 }),
+    ("#34c759", Hsla { h: 0.37, s: 0.65, l: 0.49, a: 1.0 }),
+    ("#007aff", Hsla { h: 0.59, s: 0.98, l: 0.50, a: 1.0 }),
+    ("#ffffff", Hsla { h: 0.0, s: 0.0, l: 0.98, a: 1.0 }),
+];
+
 pub fn render_capture_toolbar(
     active_tool: Tool,
+    active_color: &str,
+    stroke_width: f32,
     can_undo: bool,
     can_redo: bool,
     ocr_busy: bool,
@@ -47,7 +60,7 @@ pub fn render_capture_toolbar(
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(hsla(0.0, 0.0, 0.1, 0.92))
+        .bg(hsla(0.0, 0.0, 0.1, 0.94))
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.16))
         .shadow_lg();
@@ -59,6 +72,49 @@ pub fn render_capture_toolbar(
             .small()
             .on_click(move |_, window, cx| cb(ToolbarAction::SelectTool(tool), window, cx));
         let btn = if tool == active_tool {
+            btn.primary()
+        } else {
+            btn.ghost()
+        };
+        row = row.child(btn);
+    }
+
+    // Color swatches
+    let mut palette = div().flex().flex_row().items_center().gap_1().px_1();
+    for &(hex, swatch) in SWATCHES {
+        let cb = on_action.clone();
+        let hex_owned = hex.to_owned();
+        let selected = active_color.eq_ignore_ascii_case(hex);
+        palette = palette.child(
+            div()
+                .id(SharedString::from(format!("swatch-{hex}")))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
+                .bg(swatch)
+                .border_2()
+                .border_color(if selected {
+                    hsla(0.0, 0.0, 1.0, 0.95)
+                } else {
+                    hsla(0.0, 0.0, 1.0, 0.2)
+                })
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(ToolbarAction::SelectColor(hex_owned.clone()), window, cx);
+                }),
+        );
+    }
+    row = row.child(palette);
+
+    // Stroke widths
+    for (w, label) in [(2.0_f32, "细"), (4.0_f32, "中"), (7.0_f32, "粗")] {
+        let cb = on_action.clone();
+        let btn = Button::new(SharedString::from(format!("width-{label}")))
+            .label(label)
+            .small()
+            .on_click(move |_, window, cx| cb(ToolbarAction::SelectWidth(w), window, cx));
+        let btn = if (stroke_width - w).abs() < 0.6 {
             btn.primary()
         } else {
             btn.ghost()

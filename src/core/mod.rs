@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod geometry;
 pub mod image_fx;
 pub mod ocr;
+pub mod render_export;
 #[cfg(target_os = "linux")]
 pub mod window_linux;
 
