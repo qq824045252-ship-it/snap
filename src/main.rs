@@ -24,6 +24,9 @@ fn parse_launch_mode() -> LaunchMode {
 fn main() {
     let mode = parse_launch_mode();
     application()
+        // Closing the last window must not race the pending save dialog:
+        // main.rs owns quitting via on_window_closed + PENDING_SAVE.
+        .with_quit_mode(QuitMode::Explicit)
         .with_assets(assets::Assets)
         .run(move |cx| {
             init(cx);
