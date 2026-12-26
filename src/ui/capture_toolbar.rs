@@ -6,6 +6,14 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 
+#[derive(Clone, Copy)]
+pub struct ToolbarColors {
+    pub background: Hsla,
+    pub border: Hsla,
+    pub foreground: Hsla,
+    pub accent: Hsla,
+}
+
 #[derive(Clone)]
 pub enum ToolbarAction {
     SelectTool(Tool),
@@ -37,6 +45,7 @@ pub fn render_capture_toolbar(
     ocr_busy: bool,
     x: f32,
     y: f32,
+    colors: ToolbarColors,
     on_action: impl Fn(ToolbarAction, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     let tools = [
@@ -60,9 +69,9 @@ pub fn render_capture_toolbar(
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(hsla(0.0, 0.0, 0.1, 0.94))
+        .bg(colors.background)
         .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+        .border_color(colors.border)
         .shadow_lg()
         // The overlay root listens for mouse-down to start a selection or a
         // draft; a press on the toolbar must not bubble there, or the toolbar
@@ -99,9 +108,11 @@ pub fn render_capture_toolbar(
                 .bg(swatch)
                 .border_2()
                 .border_color(if selected {
-                    hsla(0.0, 0.0, 1.0, 0.95)
+                    colors.foreground
                 } else {
-                    hsla(0.0, 0.0, 1.0, 0.2)
+                    let mut border = colors.foreground;
+                    border.a *= 0.3;
+                    border
                 })
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {

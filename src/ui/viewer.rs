@@ -5,7 +5,7 @@ use crate::model::OcrLine;
 use crate::ui::canvas::rgba_to_render_image;
 use crate::ui::capture_overlay::open_capture_overlay;
 use gpui_kit::base::Disableable;
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{ActiveTheme, Sizable};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 use image::RgbaImage;
@@ -175,6 +175,16 @@ impl Render for ViewerView {
         let has_siblings = self.siblings.len() > 1;
         let has_ocr = !self.ocr_text.is_empty();
         let ocr_copy_text = self.ocr_text.clone();
+        let (background, panel, border, foreground, muted_foreground) = {
+            let theme = cx.theme();
+            (
+                theme.background,
+                theme.secondary,
+                theme.border,
+                theme.foreground,
+                theme.muted_foreground,
+            )
+        };
 
         let topbar = div()
             .flex()
@@ -183,9 +193,9 @@ impl Render for ViewerView {
             .justify_between()
             .px_3()
             .py_2()
-            .bg(hsla(0.0, 0.0, 0.11, 1.0))
+            .bg(panel)
             .border_b_1()
-            .border_color(hsla(0.0, 0.0, 1.0, 0.1))
+            .border_color(border)
             .child(
                 div()
                     .flex()
@@ -244,7 +254,7 @@ impl Render for ViewerView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(hsla(0.0, 0.0, 0.78, 1.0))
+                    .text_color(foreground)
                     .child(self.status.clone()),
             );
 
@@ -266,7 +276,7 @@ impl Render for ViewerView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(hsla(0.0, 0.0, 0.65, 1.0))
+                .text_color(muted_foreground)
                 .child("打开一张图片，或点击左上角「截图」")
         };
 
@@ -277,7 +287,7 @@ impl Render for ViewerView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(hsla(0.0, 0.0, 0.08, 1.0))
+            .bg(background)
             .child(topbar)
             .child(stage);
 
@@ -287,11 +297,11 @@ impl Render for ViewerView {
                     .max_h(px(180.0))
                     .px_3()
                     .py_2()
-                    .bg(hsla(0.0, 0.0, 0.12, 1.0))
+                    .bg(panel)
                     .border_t_1()
-                    .border_color(hsla(0.0, 0.0, 1.0, 0.12))
+                    .border_color(border)
                     .text_sm()
-                    .text_color(hsla(0.0, 0.0, 0.92, 1.0))
+                    .text_color(foreground)
                     .child(self.ocr_text.clone()),
             );
         }

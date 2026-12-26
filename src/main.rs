@@ -1,5 +1,8 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 //! Pure-Rust GPUI Kit entrypoint for nshsnap (Capture Overlay + Viewer + Offline OCR).
 
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use std::path::PathBuf;
 
@@ -24,6 +27,14 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx| {
             init(cx);
+            // Keep the dark visual identity by default, while every surface
+            // uses semantic theme colors so light mode stays legible too.
+            let theme_mode = match std::env::var("NSHSNAP_THEME").ok().as_deref() {
+                Some("light") => ThemeMode::Light,
+                Some("dark") => ThemeMode::Dark,
+                _ => ThemeMode::Dark,
+            };
+            Theme::change(theme_mode, None, cx);
             cx.on_window_closed(|cx, _window_id| {
                 if cx.windows().is_empty() && !nshsnap::ui::capture_overlay::pending_save() {
                     cx.quit();

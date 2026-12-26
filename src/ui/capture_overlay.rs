@@ -5,11 +5,11 @@ use crate::core::capture::{self, Frame};
 use crate::core::geometry::clamp_rect;
 use crate::core::{clipboard, image_fx, ocr, render_export};
 use crate::model::{Annotation, MosaicKind, MosaicRegion, OcrLine, Preset, Pt, Rect, Tool};
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{ActiveTheme, Sizable};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use crate::state::CaptureOverlayState;
 use crate::ui::canvas::{paint_annotation, paint_scrim_and_selection, parse_hex_color, rgba_to_render_image};
-use crate::ui::capture_toolbar::{ToolbarAction, render_capture_toolbar};
+use crate::ui::capture_toolbar::{ToolbarAction, ToolbarColors, render_capture_toolbar};
 use gpui_kit::base::ElementExt;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -514,6 +514,13 @@ impl Render for CaptureOverlayView {
         let draft = self.state.draft.clone();
         let ocr_lines = self.ocr_lines.clone();
         let view_entity = cx.entity().clone();
+        let theme = cx.theme();
+        let toolbar_colors = ToolbarColors {
+            background: theme.popover,
+            border: theme.border,
+            foreground: theme.popover_foreground,
+            accent: theme.primary,
+        };
 
         let mut root = div()
             .id("capture-overlay-root")
@@ -642,6 +649,7 @@ impl Render for CaptureOverlayView {
                     self.ocr_busy,
                     tx,
                     ty,
+                    toolbar_colors,
                     move |action, window, cx| {
                         entity_for_tb.update(cx, |this, cx| {
                             this.handle_toolbar_action(action, window, cx);
@@ -668,11 +676,11 @@ impl Render for CaptureOverlayView {
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .bg(hsla(0.0, 0.0, 0.1, 0.92))
+                .bg(toolbar_colors.background)
                 .border_1()
-                .border_color(hsla(0.58, 0.85, 0.6, 0.5))
+                .border_color(toolbar_colors.accent)
                 .text_sm()
-                .text_color(hsla(0.0, 0.0, 0.95, 1.0))
+                .text_color(toolbar_colors.foreground)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(msg.clone());
@@ -696,7 +704,7 @@ impl Render for CaptureOverlayView {
     }
 }
 
-/// Capture the primary screen and open the GPU overlay window.
+/// Capture the active screen and open the GPU overlay window.
 pub fn open_capture_overlay(cx: &mut App) {
     let frame = match capture::capture_primary_screen() {
         Ok(frame) => frame,
@@ -733,7 +741,35 @@ pub fn open_capture_overlay(cx: &mut App) {
         }
     };
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    let options = {
+        // Pick the display under the cursor for both the captured frame and the
+        // overlay. `Fullscreen` gives a borderless `WS_POPUP` sized to the
+        // display's physical bounds, so the backdrop is drawn 1:1 without
+        // stretching and no caption/taskbar appears.
+        let display_id = capture::cursor_monitor_display_id().map(DisplayId::new);
+        let restore_bounds = display_id
+            .and_then(|id| cx.find_display(id))
+            .map(|display| display.bounds())
+            .or_else(|| cx.primary_display().map(|display| display.bounds()))
+            .unwrap_or_else(|| {
+                Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)))
+            });
+        WindowOptions {
+            kind: WindowKind::PopUp,
+            window_bounds: Some(WindowBounds::Fullscreen(restore_bounds)),
+            titlebar: None,
+            focus: true,
+            show: true,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            display_id,
+            ..Default::default()
+        }
+    };
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let options = WindowOptions {
         kind: WindowKind::PopUp,
         titlebar: None,

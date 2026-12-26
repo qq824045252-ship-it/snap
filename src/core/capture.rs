@@ -61,8 +61,41 @@ pub fn release() {
     *slot() = None;
 }
 
-/// Capture the active monitor (focused output on Wayland/Hyprland, primary on
-/// X11/Windows) and visible windows into the Rust frame slot.
+/// Cursor position in physical screen pixels on Windows.
+#[cfg(target_os = "windows")]
+fn cursor_position() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point).ok()? };
+    Some((point.x, point.y))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cursor_position() -> Option<(i32, i32)> {
+    None
+}
+
+/// Raw platform monitor handle under the mouse (`HMONITOR` on Windows), so the
+/// capture frame and the fullscreen overlay use the same display.
+#[cfg(target_os = "windows")]
+pub fn cursor_monitor_display_id() -> Option<u64> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+
+    let (x, y) = cursor_position()?;
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if monitor.0.is_null() {
+        None
+    } else {
+        Some(monitor.0 as usize as u64)
+    }
+}
+
+/// Capture the active monitor (focused output on Wayland/Hyprland, monitor
+/// under the cursor on Windows, primary on other X11 paths) and visible windows
+/// into the Rust frame slot.
 pub fn capture_primary_screen() -> Result<Arc<Frame>, String> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -103,10 +136,10 @@ fn capture_wayland() -> Result<Arc<Frame>, String> {
 
 fn capture_xcap() -> Result<Arc<Frame>, String> {
     let monitors = xcap::Monitor::all().map_err(|e| format!("无法枚举显示器：{e}"))?;
-    let monitor = monitors
-        .into_iter()
-        .find(|m| m.is_primary().unwrap_or(false))
-        .or_else(|| xcap::Monitor::all().ok()?.into_iter().next())
+    let cursor_monitor = cursor_position().and_then(|(x, y)| xcap::Monitor::from_point(x, y).ok());
+    let monitor = cursor_monitor
+        .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)).cloned())
+        .or_else(|| monitors.into_iter().next())
         .ok_or_else(|| "未找到可用显示器".to_owned())?;
 
     let mon_x = monitor.x().unwrap_or(0);
