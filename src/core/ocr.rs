@@ -5,6 +5,7 @@ use crate::model::{OcrLine, Rect};
 use image::imageops::FilterType;
 use image::{Rgb, RgbImage, RgbaImage};
 use oar_ocr::core::ModelSource;
+use oar_ocr::core::config::{OrtExecutionProvider, OrtSessionConfig};
 use oar_ocr::domain::TextDetectionConfig;
 use oar_ocr::prelude::{OAROCR, OAROCRBuilder};
 use std::sync::OnceLock;
@@ -26,6 +27,20 @@ fn pp_ocrv6_small_detection() -> TextDetectionConfig {
     }
 }
 
+fn low_mem_ort_config() -> OrtSessionConfig {
+    // Cap ORT intra-op threads to 4 (instead of spawning N-1 workers per
+    // session for both det and rec on high-core CPUs) and keep inter-op at 1
+    // to curb thread count and per-thread arena overhead while keeping warm
+    // single-screenshot OCR in the ~100-130 ms range.
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(4);
+    OrtSessionConfig::new()
+        .with_execution_providers(vec![OrtExecutionProvider::CPU])
+        .with_intra_threads(threads)
+        .with_inter_threads(1)
+}
+
 fn oar_engine() -> Result<&'static OAROCR, String> {
     static ENGINE: OnceLock<Result<OAROCR, String>> = OnceLock::new();
     ENGINE
@@ -37,6 +52,9 @@ fn oar_engine() -> Result<&'static OAROCR, String> {
             )
             .character_dict_content(PP_OCRV6_DICT)
             .text_detection_config(pp_ocrv6_small_detection())
+            .ort_session(low_mem_ort_config())
+            .image_batch_size(1)
+            .region_batch_size(4)
             .build()
             .map_err(|e| format!("OCR 引擎初始化失败：{e}"))
         })

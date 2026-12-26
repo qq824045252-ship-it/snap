@@ -65,10 +65,16 @@ impl CaptureOverlayView {
     pub fn new(frame: Arc<Frame>, cx: &mut Context<Self>) -> Self {
         let backdrop = rgba_to_render_image(&frame.rgba);
         let state = CaptureOverlayState::new(frame.session());
-        let key_intercept = cx.intercept_keystrokes(|event, window, _cx| {
+        let weak = cx.entity().downgrade();
+        let key_intercept = cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key.as_str() == "escape" {
-                capture::release();
-                window.remove_window();
+                if weak
+                    .update(cx, |this, cx| this.close_overlay(window, cx))
+                    .is_err()
+                {
+                    capture::release();
+                    window.remove_window();
+                }
             }
         });
         Self {
@@ -322,28 +328,39 @@ impl CaptureOverlayView {
         capture::encode_png(&cropped)
     }
 
+    /// Release GPU sprite-atlas textures for the full-screen backdrop and all
+    /// mosaic patches before tearing down the overlay window.
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.drop_image(self.backdrop.clone(), Some(window));
+        for (_, (_, tex)) in self.fx_patches.drain() {
+            cx.drop_image(tex, Some(window));
+        }
+        capture::release();
+        window.remove_window();
+    }
+
     fn handle_right_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.selection.is_some() {
             self.state.selection = None;
             self.state.annotations.clear();
             self.state.undo_stack.clear();
             self.state.redo_stack.clear();
-            self.fx_patches.clear();
+            for (_, (_, tex)) in self.fx_patches.drain() {
+                cx.drop_image(tex, Some(window));
+            }
             self.ocr_lines.clear();
             self.ocr_message = None;
             cx.notify();
         } else {
-            capture::release();
-            window.remove_window();
+            self.close_overlay(window, cx);
         }
     }
 
-    fn copy_and_close(&mut self, window: &mut Window) {
+    fn copy_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Ok(png) = self.render_cropped_png() {
             let _ = clipboard::write_png_bytes(&png);
         }
-        capture::release();
-        window.remove_window();
+        self.close_overlay(window, cx);
     }
 
     fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -354,9 +371,8 @@ impl CaptureOverlayView {
         // a file dialog opened while it is up would sit behind it and never be
         // reachable. Close the overlay first, keep the app alive with
         // PENDING_SAVE, then run the dialog off the UI thread.
-        capture::release();
         set_pending_save(true);
-        window.remove_window();
+        self.close_overlay(window, cx);
         cx.spawn(async move |_view, cx| {
             let path = cx
                 .background_executor()
@@ -451,22 +467,18 @@ impl CaptureOverlayView {
                 self.save_and_close(window, cx);
             }
             ToolbarAction::CopySelection => {
-                self.copy_and_close(window);
+                self.copy_and_close(window, cx);
             }
             ToolbarAction::Close => {
-                capture::release();
-                window.remove_window();
+                self.close_overlay(window, cx);
             }
         }
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "escape" => {
-                capture::release();
-                window.remove_window();
-            }
-            "enter" => self.copy_and_close(window),
+            "escape" => self.close_overlay(window, cx),
+            "enter" => self.copy_and_close(window, cx),
             "z" if event.keystroke.modifiers.control && event.keystroke.modifiers.shift => {
                 if self.state.redo() {
                     cx.notify();
@@ -665,6 +677,7 @@ impl Render for CaptureOverlayView {
             let banner_y = hole.map(|h| (h.y * sy - 38.0).max(8.0)).unwrap_or(16.0);
             let has_text = !self.ocr_lines.is_empty();
             let text_to_copy = ocr::join_lines(&self.ocr_lines);
+            let banner_entity = cx.entity().clone();
             let mut banner = div()
                 .absolute()
                 .left(px(banner_x))
@@ -690,10 +703,9 @@ impl Render for CaptureOverlayView {
                         .label("复制文字并关闭")
                         .small()
                         .primary()
-                        .on_click(move |_, window, _| {
+                        .on_click(move |_, window, cx| {
                             let _ = clipboard::write_text(&text_to_copy);
-                            capture::release();
-                            window.remove_window();
+                            banner_entity.update(cx, |this, cx| this.close_overlay(window, cx));
                         }),
                 );
             }

@@ -46,14 +46,21 @@ impl ViewerView {
             focus_handle: cx.focus_handle(),
         };
         if let Some(path) = initial {
-            view.load_path(path);
+            view.load_path(path, None, cx);
         }
         view
     }
 
-    fn load_path(&mut self, path: PathBuf) {
+    fn drop_current_texture(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(old) = self.texture.take() {
+            cx.drop_image(old, window);
+        }
+    }
+
+    fn load_path(&mut self, path: PathBuf, window: Option<&mut Window>, cx: &mut Context<Self>) {
         match image::open(&path) {
             Ok(dyn_img) => {
+                self.drop_current_texture(window, cx);
                 let rgba = dyn_img.to_rgba8();
                 let dims = rgba.dimensions();
                 let tex = rgba_to_render_image(&rgba);
@@ -83,24 +90,24 @@ impl ViewerView {
         }
     }
 
-    fn open_file_dialog(&mut self, cx: &mut Context<Self>) {
+    fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Images", IMAGE_EXTS)
             .pick_file()
         {
-            self.load_path(path);
+            self.load_path(path, Some(window), cx);
             cx.notify();
         }
     }
 
-    fn step_sibling(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn step_sibling(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.siblings.len() < 2 {
             return;
         }
         let len = self.siblings.len() as isize;
         let next = (self.sibling_index as isize + delta).rem_euclid(len) as usize;
         let path = self.siblings[next].clone();
-        self.load_path(path);
+        self.load_path(path, Some(window), cx);
         cx.notify();
     }
 
@@ -144,8 +151,8 @@ impl ViewerView {
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "left" => self.step_sibling(-1, cx),
-            "right" => self.step_sibling(1, cx),
+            "left" => self.step_sibling(-1, window, cx),
+            "right" => self.step_sibling(1, window, cx),
             "=" | "+" => {
                 self.zoom = (self.zoom * 1.2).min(8.0);
                 cx.notify();
@@ -159,7 +166,7 @@ impl ViewerView {
                 cx.notify();
             }
             "o" => self.run_ocr(cx),
-            "escape" => window.remove_window(),
+            "escape" => { self.drop_current_texture(Some(window), cx); window.remove_window(); },
             _ => {}
         }
     }
@@ -207,7 +214,7 @@ impl Render for ViewerView {
                             .label("打开")
                             .small()
                             .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.open_file_dialog(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.open_file_dialog(window, cx))),
                     )
                     .child(
                         Button::new("viewer-prev")
@@ -215,7 +222,7 @@ impl Render for ViewerView {
                             .small()
                             .ghost()
                             .disabled(!has_siblings)
-                            .on_click(cx.listener(|this, _, _, cx| this.step_sibling(-1, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.step_sibling(-1, window, cx))),
                     )
                     .child(
                         Button::new("viewer-next")
@@ -223,7 +230,7 @@ impl Render for ViewerView {
                             .small()
                             .ghost()
                             .disabled(!has_siblings)
-                            .on_click(cx.listener(|this, _, _, cx| this.step_sibling(1, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.step_sibling(1, window, cx))),
                     )
                     .child(
                         Button::new("viewer-capture")
