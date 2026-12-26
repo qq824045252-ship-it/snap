@@ -722,7 +722,13 @@ pub fn open_capture_overlay(cx: &mut App) {
         Ok(frame) => frame,
         Err(err) => {
             eprintln!("nshsnap capture failed: {err}");
-            cx.quit();
+            // At startup this runs inside `run`'s launch callback, before the
+            // event loop ticks: `App::quit()` only stops a loop that is
+            // already running, so without windows the process would linger.
+            // Exit directly when nothing else is open.
+            if cx.windows().is_empty() {
+                std::process::exit(1);
+            }
             return;
         }
     };

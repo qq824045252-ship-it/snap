@@ -107,6 +107,46 @@ pub fn capture_primary_screen() -> Result<Arc<Frame>, String> {
 
 #[cfg(target_os = "linux")]
 fn capture_wayland() -> Result<Arc<Frame>, String> {
+    // `libwayshot`'s `screenshot_single_output` blocks in its own event loop
+    // with no timeout: a compositor that never sends the wlr-screencopy frame
+    // (nested Hyprland, a stuck screencopy permission prompt, a dead session)
+    // would hang before the overlay ever opens. Run the capture on a worker
+    // thread and give up after a deadline so the caller can report the failure.
+    run_with_timeout(
+        std::time::Duration::from_secs(5),
+        "Wayland 截屏超时：合成器未响应 wlr-screencopy",
+        capture_wayland_inner,
+    )
+}
+
+/// Runs `work` on a dedicated thread and waits at most `timeout` for its
+/// result. A worker that never returns is left detached (it cannot be killed
+/// from outside), but the caller regains control and can report an error.
+#[cfg(target_os = "linux")]
+fn run_with_timeout<T: Send + 'static>(
+    timeout: std::time::Duration,
+    timeout_message: &str,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    use std::sync::mpsc;
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("nshsnap-capture".to_owned())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|e| format!("无法启动截屏线程：{e}"))?;
+
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(timeout_message.to_owned()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("截屏线程异常退出".to_owned()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn capture_wayland_inner() -> Result<Arc<Frame>, String> {
     use libwayshot::WayshotConnection;
 
     let focused = crate::core::window_linux::focused_monitor();
@@ -230,4 +270,39 @@ pub fn encode_png(rgba: &RgbaImage) -> Result<Vec<u8>, String> {
         .write_to(&mut cursor, ImageFormat::Png)
         .map_err(|e| format!("PNG 编码失败：{e}"))?;
     Ok(cursor.into_inner())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// A worker that outlives the deadline must not hang the caller.
+    #[test]
+    fn run_with_timeout_gives_up_on_slow_work() {
+        let started = std::time::Instant::now();
+        let result: Result<u32, String> = run_with_timeout(
+            std::time::Duration::from_millis(30),
+            "timed out",
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                Ok(1)
+            },
+        );
+        assert_eq!(result.unwrap_err(), "timed out");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(300),
+            "caller waited {:?}, expected to give up after 30ms",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn run_with_timeout_returns_fast_results() {
+        let result: Result<u32, String> = run_with_timeout(
+            std::time::Duration::from_secs(1),
+            "timed out",
+            || Ok(7),
+        );
+        assert_eq!(result.unwrap(), 7);
+    }
 }
